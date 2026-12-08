@@ -73,6 +73,20 @@ describe('inline lyric share toolbar', () => {
     expect(bar.get('.preview-scroll').find('.share-footer').exists()).toBe(false)
   })
 
+  it('saves a named excerpt and leaves untimed rows available for image sharing only', async () => {
+    const bar = open([3, 1])
+    await bar.get('[aria-label="添加歌词书签"]').trigger('click')
+    await bar.get('[aria-label="书签名称"]').setValue('第二段副歌')
+    await bar.get('form').trigger('submit')
+    expect(bar.emitted('bookmark')).toEqual([[{ start: 10.125, end: 40.125 }, '第二段副歌']])
+    await bar.setProps({
+      indices: [0],
+      selection: { ...selection, lines: [{ time: null, text: 'untimed' }] },
+    })
+    expect(bar.get('[aria-label="复制片段链接"]').attributes('disabled')).toBeDefined()
+    expect(bar.get('[aria-label="下载图片"]').attributes('disabled')).toBeUndefined()
+  })
+
   it('returns from preview before ending selection and restores keyboard focus after its transition', async () => {
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
       window.setTimeout(() => callback(performance.now()), 0),

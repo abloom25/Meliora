@@ -14,7 +14,7 @@
   const props = defineProps<{ config: MusicConfig }>()
 
   const projectDesc =
-    '基于 Vue 3、TypeScript、Pinia 和 SCSS 的沉浸式单页音乐播放器。所有远程歌单和本地音乐会合并为一个匿名曲库,页面不会显示歌单名称、平台或来源。'
+    '基于 Vue 3、TypeScript、Pinia 和 SCSS 的沉浸式单页音乐播放器。曲库支持浏览网易云音乐、QQ 音乐的歌单和专辑，以及本地音乐。'
 
   type CheckState = 'idle' | 'checking' | 'latest' | 'available' | 'error'
   const checkState = ref<CheckState>('idle')

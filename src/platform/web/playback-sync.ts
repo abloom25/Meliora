@@ -1,4 +1,5 @@
-import type { Track } from '../../core/types'
+import type { SleepBoundary, Track } from '../../core/types'
+import { trackExcerpt, type TrackExcerpt } from '../../core/library/track-share'
 import type { createPlaybackCoordinator, PlaybackOwner } from './playback-coordinator'
 import { safeStorage } from './storage'
 
@@ -13,8 +14,13 @@ export interface TabPlaybackSnapshot {
   advancing: boolean
   playbackRate: number
   seeking: boolean
+  boundary?: SleepBoundary
+  excerpt?: TrackExcerpt
 }
 export type TabPlaybackCommand =
+  | { action: 'boundary'; mode: SleepBoundary | null }
+  | { action: 'excerpt'; trackId: string; range: TrackExcerpt; play: boolean }
+  | { action: 'clearExcerpt' }
   | { action: 'play' | 'pause' | 'next' | 'previous' }
   | { action: 'seek'; position: number }
   | { action: 'select'; trackId: string; queueIds?: string[] }
@@ -58,6 +64,7 @@ function snapshot(value: unknown): TabPlaybackSnapshot | null {
     return null
   }
   // Keep the wire payload small and never forward arbitrary properties into the store.
+  const excerpt = parseExcerpt(data.excerpt)
   return {
     track: {
       id: track.id,
@@ -74,11 +81,27 @@ function snapshot(value: unknown): TabPlaybackSnapshot | null {
     playing: data.playing,
     advancing: data.advancing,
     seeking: data.seeking,
+    ...(data.boundary === 'track' || data.boundary === 'album' ? { boundary: data.boundary } : {}),
+    ...(excerpt ? { excerpt } : {}),
   }
+}
+function parseExcerpt(value: unknown) {
+  const range = record(value)
+  return trackExcerpt(range?.start, range?.end)
 }
 function command(value: unknown): TabPlaybackCommand | null {
   const data = record(value)
   if (!data) return null
+  if (data.action === 'clearExcerpt') return { action: 'clearExcerpt' }
+  if (
+    data.action === 'boundary' &&
+    (data.mode === 'track' || data.mode === 'album' || data.mode === null)
+  )
+    return { action: 'boundary', mode: data.mode }
+  if (data.action === 'excerpt' && shortString(data.trackId) && typeof data.play === 'boolean') {
+    const range = parseExcerpt(data.range)
+    return range ? { action: 'excerpt', trackId: data.trackId, range, play: data.play } : null
+  }
   if (
     data.action === 'play' ||
     data.action === 'pause' ||

@@ -22,6 +22,7 @@ export function mapMetingTrack(track: MetingTrack, sourceKey: string): Track | n
     cover: track.pic?.trim() || undefined,
     audioUrl: track.url.trim(),
     kind: 'meting',
+    ...(typeof track.album === 'string' && track.album.trim() ? { album: track.album.trim() } : {}),
   }
   const legacyShareId = createTrackShareId({
     title: rawTitle,

@@ -11,6 +11,35 @@ const CONFIG: ConfigPayload = {
 }
 
 describe('music api tester', () => {
+  it('checks an album using a song from its platform track list', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          code: 0,
+          data: {
+            name: '专辑',
+            list: [
+              { songmid: 'song1', songname: '一' },
+              { songmid: 'song2', songname: '二' },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json([{ title: '一', url: 'https://audio.example.com/song1' }]),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    const response = await testMusicApi({
+      ...CONFIG,
+      playlists: [{ server: 'tencent', type: 'album', playlistId: '36062' }],
+    })
+    expect(await response.json()).toMatchObject({ ok: true, trackCount: 2 })
+    expect(fetchMock.mock.calls[0]?.[0]).toContain('albumid=36062')
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      'https://music-api.example.com/playlist?server=tencent&type=song&id=song1',
+    )
+  })
   it('rejects token-dependent playback before making an upstream request', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('[]'))
     vi.stubGlobal('fetch', fetchMock)

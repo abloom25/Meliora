@@ -6,6 +6,8 @@ export interface BeatAudioData {
 
 export interface BeatAudioCache {
   protectPcm(source: string | null): void
+  /** Borrow for a synchronous read only; the next analysis job may transfer its storage. */
+  peekPcm(source: string): BeatAudioData | undefined
   /** Removes the entry: its buffers may now be transferred to a worker. */
   takePcm(source: string): BeatAudioData | undefined
   putPcm(source: string, audio: BeatAudioData): void
@@ -108,6 +110,7 @@ export function createBeatAudioCache(
     protectPcm(source): void {
       protectedSource = source
     },
+    peekPcm: (source) => pcm.get(source)?.value,
     takePcm(source): BeatAudioData | undefined {
       const entry = pcm.get(source)
       pcm.delete(source)
@@ -160,5 +163,17 @@ export function createBeatAudioCache(
     get encodedEntries(): number {
       return encoded.size
     },
+  }
+}
+
+export const sharedAudioCache = createBeatAudioCache()
+
+/** Resident buffers only; excludes the current worker, model and browser media buffers. */
+export function readAudioCacheUsage() {
+  return {
+    pcmBytes: sharedAudioCache.pcmBytes,
+    encodedBytes: sharedAudioCache.encodedBytes,
+    pcmEntries: sharedAudioCache.pcmEntries,
+    encodedEntries: sharedAudioCache.encodedEntries,
   }
 }

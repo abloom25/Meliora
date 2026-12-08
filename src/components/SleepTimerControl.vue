@@ -1,8 +1,10 @@
 <script setup lang="ts">
   import SettingRange from './SettingRange.vue'
+  import type { SleepBoundary } from '../core/types'
 
   interface Props {
     minutes: number
+    boundary?: SleepBoundary | null
     remaining: number
     displayMinutes: number
     progress: number
@@ -13,6 +15,7 @@
   const emit = defineEmits<{
     input: [value: number]
     change: [value: number]
+    boundaryChange: [mode: SleepBoundary | null]
   }>()
 
   // 定时关闭的最大分钟数,滑块上限与刻度定位共用
@@ -23,7 +26,15 @@
   <div class="setting-group sleep-setting">
     <label>
       <span><strong>定时关闭</strong></span>
-      <strong>{{ minutes ? formatRemaining(remaining) : '关闭' }}</strong>
+      <strong>{{
+        boundary === 'track'
+          ? '本曲结束'
+          : boundary === 'album'
+            ? '专辑结束'
+            : minutes
+              ? formatRemaining(remaining)
+              : '关闭'
+      }}</strong>
     </label>
     <SettingRange
       class="sleep-range"
@@ -40,16 +51,56 @@
       <span
         v-for="mark in options"
         :key="mark"
-        :class="{ active: minutes === mark }"
+        :class="{ active: !boundary && minutes === mark }"
         :style="{ '--tick-position': `${(mark / SLEEP_TIMER_MAX_MINUTES) * 100}%` }"
       >
         {{ mark || '关' }}
       </span>
     </div>
+    <div class="boundary-options" role="group" aria-label="按播放进度停止">
+      <button
+        type="button"
+        :aria-pressed="boundary === 'track'"
+        @click="emit('boundaryChange', boundary === 'track' ? null : 'track')"
+      >
+        听完本曲
+      </button>
+      <button
+        type="button"
+        :aria-pressed="boundary === 'album'"
+        @click="emit('boundaryChange', boundary === 'album' ? null : 'album')"
+      >
+        听完本专辑
+      </button>
+    </div>
+    <p v-if="boundary === 'album'" class="album-hint">按队列顺序听完连续的同专辑曲目后停止。</p>
   </div>
 </template>
 
 <style scoped lang="scss">
+  .album-hint {
+    margin: 8px 0 0;
+    font-size: 0.7rem;
+    color: var(--text-subtle);
+  }
+  .boundary-options {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .boundary-options button {
+    padding: 6px 10px;
+    border: 1px solid currentColor;
+    border-radius: 8px;
+    color: var(--text-muted);
+    background: transparent;
+    font: inherit;
+    font-size: 0.78rem;
+  }
+  .boundary-options button[aria-pressed='true'] {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.12);
+  }
   .setting-group {
     padding: 15px 14px;
     border-top: 1px solid rgba(255, 255, 255, 0.075);

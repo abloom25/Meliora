@@ -5,7 +5,12 @@ import type { BeatResultStore } from '../core/analysis/beat-result-cache'
 import type { BeatPlaybackState } from '../core/analysis/beat-scheduling'
 import type { BeatPreanalysisResponse } from '../core/analysis/beat-preanalysis-protocol'
 import type { BeatAnalysisCheckpoint } from '../core/analysis/beat-checkpoint'
-import { createBeatAudioCache, type BeatAudioData } from '../platform/web/beat-audio-cache'
+import { readAlbumAudio } from '../platform/web/audio-source'
+import {
+  sharedAudioCache,
+  createBeatAudioCache,
+  type BeatAudioData,
+} from '../platform/web/beat-audio-cache'
 import {
   buildBeatTimeline,
   persistKnownBeatCheckpoint,
@@ -215,6 +220,36 @@ describe('browser beat preanalysis', () => {
       }),
     )
     expect(cache.pcmEntries).toBe(0)
+  })
+
+  it('fills legacy trim cues from cached PCM and reuses them without a worker or another decode', async () => {
+    const { cache, checkpoint, store } = persistentFixture()
+    checkpoint.timeline.completedRanges = [{ startSeconds: 0, endSeconds: 1 }]
+    const onMixSilence = vi.fn()
+    const dependencies = {
+      audioCache: cache,
+      resultCache: store,
+      onMixSilence,
+      persistent: { trackKey: 'legacy-mix', eligible: () => true },
+    }
+    const first = harness(dependencies)
+    await expect(first.promise).resolves.toBe(checkpoint.timeline)
+    expect(onMixSilence).toHaveBeenCalledWith(
+      expect.objectContaining({
+        leading: expect.closeTo(0.15),
+        trailing: 0.45,
+        fadeTail: 0,
+        edgePower: { step: 0.05, head: expect.any(Array), tail: expect.any(Array) },
+      }),
+    )
+    expect(store.set).toHaveBeenCalledOnce()
+    expect(first.createWorker).not.toHaveBeenCalled()
+    cache.clear()
+    const second = harness({ ...dependencies, checkpoint })
+    await expect(second.promise).resolves.toBe(checkpoint.timeline)
+    expect(second.fetcher).not.toHaveBeenCalled()
+    expect(second.decode).not.toHaveBeenCalled()
+    expect(onMixSilence).toHaveBeenCalledTimes(2)
   })
 
   it('publishes partial cached coverage before decoder and model preparation begin, then resumes it', async () => {
@@ -1084,6 +1119,30 @@ describe('browser beat preanalysis', () => {
       expect(h.createWorker).not.toHaveBeenCalled()
     },
   )
+
+  it('uses one complete download for a simultaneous analysis and album handoff', async () => {
+    const response = deferred<Response>()
+    const transport = vi.fn().mockReturnValue(response.promise)
+    setHttpFetcher(transport)
+    sharedAudioCache.delete('/song.mp3')
+    const h = harness({ audioCache: sharedAudioCache, fetcher: undefined })
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce())
+    const decode = vi.fn(async (bytes: ArrayBuffer) => {
+      expect([...new Uint8Array(bytes)]).toEqual([1, 2, 3])
+      structuredClone(bytes, { transfer: [bytes] })
+      return { duration: 1, length: 44100, numberOfChannels: 2 } as AudioBuffer
+    })
+    const context = { sampleRate: 44100, decodeAudioData: decode } as unknown as AudioContext
+    const album = readAlbumAudio('/song.mp3', 1, context, false, new AbortController().signal)
+    response.resolve(new Response(new Uint8Array([1, 2, 3])))
+    await album
+    await vi.waitFor(() => expect(h.worker.postMessage).toHaveBeenCalled())
+    expect(h.decode.mock.calls[0]![0].byteLength).toBe(3)
+    h.worker.reply({ type: 'complete', timeline: fixtureTimeline() })
+    await h.promise
+    expect(transport).toHaveBeenCalledOnce()
+    sharedAudioCache.delete('/song.mp3')
+  })
 
   it('honors application transport injection when no per-build fetcher is supplied', async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(new Uint8Array([1])))

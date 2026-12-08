@@ -23,6 +23,7 @@ const tracks: Track[] = [
 
 const defaultSettings: PlayerSettings = {
   volume: 0.7,
+  loudnessMode: 'off',
   playMode: 'loop',
   smoothTrackChange: true,
   autoTransitionMode: 'standard',
@@ -301,7 +302,7 @@ describe('usePreloadPool', () => {
     expect(signals[1]?.aborted).toBe(true)
   })
 
-  it('transfers lyrics with rotated audio slots, cancels the obsolete reverse track and hands off the incoming request', async () => {
+  it('preserves the spare download across promotion and hands its neighbor lyrics to the foreground', async () => {
     const { pool, wrapper } = mountPool(ref({ ...defaultSettings }))
     const signals = new Map<string, AbortSignal>()
     const loads = vi.fn()
@@ -315,25 +316,24 @@ describe('usePreloadPool', () => {
             signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
           }),
       })
-    void pool.loadSlot('previous', tracks[0]!)
+    const spareReady = pool.loadSlot('previous', tracks[0]!)
+    const spare = pool.preloadSlots.previous
     void pool.loadSlot('next', tracks[2]!)
     const oldForeground = new AbortController()
     const old = loadTrackLyrics(tracks[1]!, oldForeground.signal).catch(() => [])
     const incomingSlot = pool.preloadSlots.next
-    const reverseSlot = pool.preloadSlots.previous
-    // Same ownership change as replaceActiveWithSlot: C becomes current and B becomes previous.
-    incomingSlot.track = null
-    reverseSlot.track = tracks[1]!
-    reverseSlot.ready = Promise.resolve(true)
-    const releaseIncoming = pool.transferLyricsForPromotion(incomingSlot, reverseSlot)
-    expect(signals.get('1')?.aborted).toBe(true)
+    const { releaseIncomingLyrics } = pool.promoteSlot(incomingSlot, tracks[1]!)
+    expect(pool.preloadSlots.next).toBe(spare)
+    expect(pool.loadSlot('next', tracks[0]!)).toBe(spareReady)
+    expect(signals.get('1')?.aborted).toBe(false)
     expect(signals.get('2')?.aborted).toBe(false)
     expect(signals.get('3')?.aborted).toBe(false)
-    pool.clearSlot(incomingSlot)
+    pool.clearSlot(spare)
+    expect(signals.get('1')?.aborted).toBe(true)
     const foreground = new AbortController()
     const current = loadTrackLyrics(tracks[2]!, foreground.signal).catch(() => [])
     oldForeground.abort()
-    releaseIncoming()
+    releaseIncomingLyrics()
     expect(signals.get('2')?.aborted).toBe(false)
     expect(signals.get('3')?.aborted).toBe(false)
     expect(loads.mock.calls.filter(([id]) => id === '2')).toHaveLength(1)
@@ -454,6 +454,28 @@ describe('usePreloadPool', () => {
     expect(pool.preloadSlots.next.track?.id).toBe('2')
     expect(pool.preloadSlots.previous.track).toBeNull()
     wrapper.unmount()
+  })
+
+  it('moves an in-flight neighbor with its channel when the queue reverses', async () => {
+    const { pool, store, backend, wrapper } = mountPool(ref({ ...defaultSettings }))
+    try {
+      store.selectTrack(tracks[1]!, tracks.slice(0, 3))
+      const pending = pool.loadSlot('previous', tracks[0]!)
+      const retained = pool.preloadSlots.previous.channel
+      const audio = backend.elementOf(retained)
+      const load = vi.spyOn(audio, 'load')
+      load.mockClear()
+      store.selectTrack(tracks[1]!, tracks.slice(0, 3).reverse())
+      pool.pruneRemovedTracks()
+      pool.preloadAdjacentTracks()
+      expect(pool.preloadSlots.next.channel).toBe(retained)
+      expect(pool.preloadSlots.next.ready).toBe(pending)
+      audio.dispatchEvent(new Event('canplay'))
+      await expect(pending).resolves.toBe(true)
+      expect(load.mock.contexts).not.toContain(audio)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('clears analysis targets synchronously when disabled and ignores stale metadata after clearing', () => {

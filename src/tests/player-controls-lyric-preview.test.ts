@@ -160,6 +160,33 @@ describe('PlayerControls lyric preview', () => {
     wrapper.unmount()
   })
 
+  it('keeps the mix and the incoming seek position on one persistent track', async () => {
+    const store = usePlayerStore()
+    const wrapper = mountProgressControls()
+    store.duration = 100
+    store.currentTime = 2
+    const slider = wrapper.get('[role="slider"]')
+    const track = slider.get('.range-track')
+    store.activeMix = {
+      outgoing: 'First',
+      incoming: 'Second',
+      outgoingPosition: 0.95,
+      outgoingGain: 0.8,
+      incomingGain: 0.6,
+    }
+    await nextTick()
+    expect(slider.attributes('aria-description')).toContain('First 淡出，Second 淡入')
+    expect(slider.attributes('aria-valuenow')).toBe('2')
+    expect(track.get('.mix-tail').attributes('style')).toContain('width: 95%')
+    expect(track.get('.mix-tail').attributes('style')).toContain('opacity: 0.8')
+    expect(slider.attributes('style')).toContain('--range-progress: 2%')
+    store.activeMix = null
+    await nextTick()
+    expect(track.find('.mix-tail').exists()).toBe(false)
+    expect(wrapper.get('.range-track').element).toBe(track.element)
+    wrapper.unmount()
+  })
+
   it('shows the lyric at the hovered progress time when enabled', async () => {
     const store = usePlayerStore()
     store.duration = 100

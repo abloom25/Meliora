@@ -147,9 +147,10 @@ export function peekJourneyTrack(
   direction: 'next' | 'previous',
   manual: boolean,
   unavailable: (id: string) => boolean,
+  indexById?: ReadonlyMap<string, number>,
 ): string | null {
   if (!queueIds.length) return null
-  const allowed = new Set(queueIds)
+  const allowed = indexById ?? new Set(queueIds)
   const usable = (id: string) => allowed.has(id) && !unavailable(id)
   if (direction === 'next' && mode === 'single' && !manual && currentId)
     return usable(currentId) ? currentId : null
@@ -172,7 +173,11 @@ export function peekJourneyTrack(
       return journey.remaining.find((id) => id !== currentId && usable(id)) ?? null
     }
   } else if (journey.history.length > 1) return null
-  const currentIndex = currentId ? queueIds.indexOf(currentId) : -1
+  const currentIndex = currentId
+    ? indexById
+      ? (indexById.get(currentId) ?? -1)
+      : queueIds.indexOf(currentId)
+    : -1
   const base = currentIndex < 0 ? (step > 0 ? -1 : queueIds.length) : currentIndex
   for (let offset = 1; offset <= queueIds.length; offset += 1) {
     const raw = base + step * offset

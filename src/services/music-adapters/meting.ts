@@ -1,7 +1,12 @@
-import { buildMetingPlaylistUrl } from '../../../shared/music-api'
+import {
+  buildMetingPlaylistUrl,
+  buildMetingResourceUrl,
+  collectionDetailsUrl,
+} from '../../../shared/music-api'
 import { httpFetch } from '../http'
 import type { Track } from '../../core/types'
-import type { MetingPlaylistConfig } from '../../../shared/music-config'
+import { collectionKey } from '../../../shared/music-sources'
+import type { AlbumDetails, MetingPlaylistConfig } from '../../../shared/music-config'
 import type { MetingTrack } from './types'
 import {
   getCombinedLyricsCacheToken,
@@ -53,17 +58,35 @@ function isMetingTrack(value: unknown): value is MetingTrack {
   )
 }
 
+async function loadAlbum(
+  item: MetingPlaylistConfig,
+  context: MusicProviderContext,
+): Promise<MetingTrack[]> {
+  const album = (await fetchPlaylist(collectionDetailsUrl(item), context)) as AlbumDetails
+  return album.tracks.map((track) => ({
+    title: track.title,
+    author: track.artist,
+    album: album.name,
+    pic: album.cover,
+    url: buildMetingResourceUrl(context.apiEndpoint, item.server, 'url', track.id),
+    lrc: buildMetingResourceUrl(context.apiEndpoint, item.server, 'lrc', track.id),
+  }))
+}
+
 export const metingMusicAdapter: MusicProviderAdapter<MetingPlaylistConfig> = {
   id: 'meting',
 
   async load(playlist: MetingPlaylistConfig, context: MusicProviderContext): Promise<Track[]> {
-    const payload = await fetchPlaylist(
-      resolveMusicRequestUrl(buildMetingPlaylistUrl(context.apiEndpoint, playlist)),
-      context,
-    )
+    const payload =
+      playlist.type === 'album'
+        ? await loadAlbum(playlist, context)
+        : await fetchPlaylist(
+            resolveMusicRequestUrl(buildMetingPlaylistUrl(context.apiEndpoint, playlist)),
+            context,
+          )
     if (!Array.isArray(payload)) throw new Error('Meting response is not a track list')
 
-    const sourceKey = `${playlist.server}:${playlist.playlistId}`
+    const sourceKey = collectionKey(playlist)
     return payload
       .filter(isMetingTrack)
       .map((track) => {

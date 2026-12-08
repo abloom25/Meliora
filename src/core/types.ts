@@ -4,6 +4,7 @@
 // 那些是"这个部署怎么配"的事,后端和构建脚本也要用;核心层只认"在放什么"。
 
 export type PlayMode = 'sequence' | 'loop' | 'single' | 'shuffle'
+export type SleepBoundary = 'track' | 'album'
 export type BeatAnalysisMode = 'basic' | 'beat-this-small' | 'beat-this-standard'
 export type LyricAvailability = 'available' | 'loading' | 'unavailable'
 export type LyricStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'error'
@@ -84,6 +85,7 @@ export interface EqualizerSettings {
 
 export interface PlayerSettings {
   volume: number
+  loudnessMode: 'off' | 'track' | 'album'
   playMode: PlayMode
   smoothTrackChange: boolean
   autoTransitionMode: 'standard' | 'smart-mix'

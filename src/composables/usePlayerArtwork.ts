@@ -14,7 +14,7 @@ export function usePlayerArtwork(
   let coverRevision = 0
   const imageLoads = new WeakMap<
     HTMLImageElement,
-    { trackId: string; coverUrl: string; revision: number; promise: Promise<void> }
+    { coverUrl: string; revision: number; promise: Promise<void> }
   >()
   onBeforeUnmount(() => {
     disposed = true
@@ -39,7 +39,7 @@ export function usePlayerArtwork(
 
   // 封面 CORS 回退:crossorigin="anonymous" 首次加载失败(CDN 不返回 CORS 头)时,
   // 移除 crossorigin 重新加载,保证封面显示(取色降级为默认色)。
-  // 用 trackId + cover URL 持久记录已回退项,避免回切同一首歌时重复发起一次必失败的 CORS 请求。
+  // 跨域权限由图片 URL 决定，同一张专辑封面只回退一次。
   const coverCorsRetry = ref(new Set<string>())
   const backgroundImage = computed(() => {
     const track = currentTrack.value
@@ -54,7 +54,7 @@ export function usePlayerArtwork(
   const mainCoverItems = computed(() => {
     const track = currentTrack.value
     if (!track?.cover || failedCovers.value.has(track.cover)) return []
-    const corsKey = coverRetryKey(track.id, track.cover)
+    const corsKey = track.cover
     const corsRetried = coverCorsRetry.value.has(corsKey)
     return [
       {
@@ -67,17 +67,11 @@ export function usePlayerArtwork(
       },
     ]
   })
-  function isCurrentImage(
-    image: HTMLImageElement,
-    trackId: string,
-    coverUrl: string,
-    revision: number,
-  ): boolean {
+  function isCurrentImage(image: HTMLImageElement, coverUrl: string, revision: number): boolean {
     return (
       !disposed &&
       image === mainCoverImage &&
       coverRevision === revision &&
-      currentTrack.value?.id === trackId &&
       currentTrack.value?.cover === coverUrl &&
       image.getAttribute('src') === coverUrl
     )
@@ -85,7 +79,6 @@ export function usePlayerArtwork(
 
   async function decodeMainCover(
     image: HTMLImageElement,
-    trackId: string,
     coverUrl: string,
     revision: number,
   ): Promise<void> {
@@ -100,12 +93,10 @@ export function usePlayerArtwork(
       // 已有有效像素时仍可显示，主题色回退；损坏图片不能被标记为就绪。
       decoded = false
     }
-    if (
-      !isCurrentImage(image, trackId, coverUrl, revision) ||
-      !image.complete ||
-      image.naturalWidth <= 0
-    )
+    if (!isCurrentImage(image, coverUrl, revision) || !image.complete || image.naturalWidth <= 0)
       return
+    const trackId = currentTrack.value?.id
+    if (!trackId) return
     markCoverLoaded(trackId, coverUrl)
     markMainCoverReady(trackId)
     if (!decoded) {
@@ -120,7 +111,7 @@ export function usePlayerArtwork(
     } catch {
       immediateTheme = null
     }
-    if (!isCurrentImage(image, trackId, coverUrl, revision)) return
+    if (!isCurrentImage(image, coverUrl, revision)) return
     if (!immediateTheme) {
       resetTheme()
       return
@@ -131,16 +122,16 @@ export function usePlayerArtwork(
   function ensureMainCoverReady(image: HTMLImageElement, trackId: string): Promise<void> {
     const coverUrl = image.getAttribute('src')
     const revision = coverRevision
-    if (!coverUrl || !isCurrentImage(image, trackId, coverUrl, revision)) return Promise.resolve()
-    const previous = imageLoads.get(image)
     if (
-      previous?.trackId === trackId &&
-      previous.coverUrl === coverUrl &&
-      previous.revision === revision
+      currentTrack.value?.id !== trackId ||
+      !coverUrl ||
+      !isCurrentImage(image, coverUrl, revision)
     )
-      return previous.promise
-    const promise = decodeMainCover(image, trackId, coverUrl, revision)
-    imageLoads.set(image, { trackId, coverUrl, revision, promise })
+      return Promise.resolve()
+    const previous = imageLoads.get(image)
+    if (previous?.coverUrl === coverUrl && previous.revision === revision) return previous.promise
+    const promise = decodeMainCover(image, coverUrl, revision)
+    imageLoads.set(image, { coverUrl, revision, promise })
     return promise
   }
 
@@ -165,10 +156,6 @@ export function usePlayerArtwork(
       : Promise.resolve()
   }
 
-  function coverRetryKey(trackId: string, cover: string) {
-    return `${trackId}\n${cover}`
-  }
-
   function rememberCoverCorsRetry(corsKey: string) {
     const next = new Set(coverCorsRetry.value)
     if (next.has(corsKey)) next.delete(corsKey)
@@ -186,26 +173,31 @@ export function usePlayerArtwork(
       disposed ||
       (event && event.currentTarget !== mainCoverImage) ||
       !currentTrack.value?.cover ||
-      coverRetryKey(currentTrack.value.id, currentTrack.value.cover) !== corsKey ||
+      currentTrack.value.cover !== corsKey ||
       currentTrack.value.id !== trackId
     )
       return
     coverRevision += 1
     resetMainCover()
     // crossorigin="anonymous" 模式下,CDN 不返回 Access-Control-Allow-Origin 会触发 onerror。
-    // 首次失败时回退:标记该 trackId 并通过 :key 变化重建 <img>(移除 crossorigin),
+    // 首次失败时回退:记录 URL 并通过 :key 变化重建 <img>(移除 crossorigin),
     // 保证封面显示;此时取色因 canvas 污染降级为默认色。
     // 已回退过仍失败说明资源本身不可用,走正常的 failedCovers 标记流程。
     if (!coverCorsRetry.value.has(corsKey)) {
       rememberCoverCorsRetry(corsKey)
       return
     }
-    markCoverFailed(trackId, corsKey.slice(corsKey.indexOf('\n') + 1))
+    markCoverFailed(trackId, corsKey)
   }
 
   watch(
     [() => currentTrack.value?.id, () => currentTrack.value?.cover],
-    () => {
+    ([id, cover], [oldId, oldCover]) => {
+      if (cover && cover === oldCover && id && oldId && mainCoverReadyTrackId.value === oldId) {
+        markMainCoverReady(id)
+        return
+      }
+      if (cover && cover === oldCover) return
       coverRevision += 1
       resetMainCover()
       if (!currentTrack.value?.cover) resetTheme()

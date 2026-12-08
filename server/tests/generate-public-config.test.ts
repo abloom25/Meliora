@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
-import { encryptStoredConfig, generatePublicConfig } from '../../scripts/generate-public-config.mjs'
+import type { MusicConfig } from '../../shared/music-config'
+import {
+  encryptStoredConfig,
+  generatePublicConfig,
+  renderPublicConfigModule,
+} from '../../scripts/generate-public-config.mjs'
 
 const STRONG_KEY = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6'
 const WRONG_KEY = 'z9y8x7w6v5u4t3s2r1q0p9o8n7m6l5k4j3i2h1g0f9e8d7c6b5a4'
@@ -12,7 +17,10 @@ const plaintextConfig = {
   apiEndpoint: 'https://api.example.com',
   apiToken: 'secret-token',
   githubProxy: 'https://github-proxy.example.com',
-  playlists: [{ server: 'netease', playlistId: '123', enabled: true }],
+  playlists: [
+    { server: 'netease', playlistId: '123', enabled: true },
+    { server: 'tencent', type: 'album', playlistId: '002Neh8l0uciQZ' },
+  ],
   localTracks: [
     {
       id: 'local-1',
@@ -21,7 +29,7 @@ const plaintextConfig = {
       audio: '/music/local-1.mp3',
     },
   ],
-}
+} satisfies MusicConfig
 
 async function withTempDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), 'meliora-public-config-'))
@@ -101,6 +109,13 @@ async function generateFromTemp(configContent: string | null, encryptionKey = ''
 }
 
 describe('generate-public-config', () => {
+  it('renders new albums for a dev save while omitting private settings', async () => {
+    const source = await renderPublicConfigModule(plaintextConfig)
+    expect(source).toContain("type: 'album'")
+    expect(source).toContain('002Neh8l0uciQZ')
+    expect(source).not.toContain('apiToken')
+    expect(source).not.toContain('githubProxy')
+  })
   it('generates a default public config when public/config.json is missing', async () => {
     const { result, source } = await generateFromTemp(null)
 

@@ -47,7 +47,7 @@
   )
 
   const store = usePlayerStore()
-  const { currentTime, duration, settings } = storeToRefs(store)
+  const { currentTime, duration, settings, activeMix } = storeToRefs(store)
   const draftTime = ref<number | null>(null)
   const previewTime = ref<number | null>(null)
   const previewX = ref(0)
@@ -75,6 +75,12 @@
   } | null>(null)
   const displayTime = computed(() => draftTime.value ?? currentTime.value)
   const progress = computed(() => (duration.value ? (displayTime.value / duration.value) * 100 : 0))
+  const visibleMix = computed(() => (draftTime.value === null ? activeMix.value : null))
+  const mixDescription = computed(() =>
+    activeMix.value
+      ? `智能过渡，${activeMix.value.outgoing} 淡出，${activeMix.value.incoming} 淡入`
+      : undefined,
+  )
   const previewLines = computed(() => props.lyricPreview?.lines ?? [])
   const previewHarmonyParents = computed(() => harmonyParentsOf(previewLines.value))
   const previewTimeline = computed(() =>
@@ -572,10 +578,12 @@
     <span v-if="variant === 'progress'" class="time elapsed">{{ formatTime(displayTime) }}</span>
     <div
       class="range progress"
-      :class="{ 'is-dragging': draftTime !== null }"
+      :class="{ 'is-dragging': draftTime !== null, 'is-mixing': visibleMix }"
       role="slider"
       tabindex="0"
       aria-label="播放进度"
+      :aria-description="mixDescription"
+      :title="mixDescription"
       aria-valuemin="0"
       :aria-valuemax="Math.round(duration || 0)"
       :aria-valuenow="Math.round(displayTime)"
@@ -590,6 +598,15 @@
       @keydown="seekByKeyboard"
     >
       <span class="range-track" aria-hidden="true">
+        <span
+          v-if="visibleMix"
+          class="mix-tail"
+          :style="{
+            width: `${visibleMix.outgoingPosition * 100}%`,
+            opacity: visibleMix.outgoingGain,
+            '--mix-edge': `${124 * visibleMix.incomingGain ** 2 - 12}%`,
+          }"
+        />
         <span class="progress-fill" />
       </span>
     </div>
@@ -733,12 +750,29 @@
         background 160ms ease;
     }
 
+    .mix-tail {
+      position: absolute;
+      inset: 0 auto 0 0;
+      background: linear-gradient(
+        90deg,
+        transparent calc(var(--mix-edge) - 12%),
+        var(--accent) var(--mix-edge),
+        rgba(255, 255, 255, 0.56) calc(var(--mix-edge) + 12%)
+      );
+      pointer-events: none;
+    }
+
+    &.is-mixing .progress-fill {
+      background: var(--accent);
+    }
+
     .progress-fill {
       position: absolute;
       top: -1px;
       bottom: -1px;
       left: 0;
       width: var(--range-progress);
+      transition: background-color 180ms ease;
       border-radius: 0;
       background: rgba(255, 255, 255, 0.56);
     }
@@ -748,6 +782,15 @@
   .range:focus-visible,
   .range:active {
     --track-height: 14px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .range .mix-tail {
+      background: rgba(255, 255, 255, 0.56);
+    }
+    .range .progress-fill {
+      transition: none;
+    }
   }
 
   .lyric-preview-bubble {

@@ -13,10 +13,15 @@ export interface PlaylistDetails {
 
 export interface MetingPlaylistConfig {
   server: MusicServer
+  type?: 'playlist' | 'album'
   playlistId: string
   name?: string
   cover?: string
   enabled?: boolean
+}
+
+export interface AlbumDetails extends PlaylistDetails {
+  tracks: { id: string; title: string; artist: string }[]
 }
 
 export interface LocalTrackConfig {

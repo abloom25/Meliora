@@ -3,11 +3,11 @@ import { usePlayerStore } from '../stores/player'
 import { musicConfig } from '../config/music'
 import { loadConfiguredTracks, loadMusicConfig, type LibraryPlaylist } from '../services/music'
 import { filterTracks, trackIdentity, trackMatchesShareId } from '../core/library/tracks'
-import { parseTrackShareTime } from '../core/library/track-share'
+import { parseTrackShareTime, trackExcerpt, type TrackExcerpt } from '../core/library/track-share'
 import type { Track } from '../core/types'
 import { applySiteIntegrations } from '../platform/web/site-integrations'
 import type { PublicMusicConfig } from '../../shared/music-config'
-import { isMusicSourceEnabled } from '../../shared/music-sources'
+import { collectionKey, isMusicSourceEnabled } from '../../shared/music-sources'
 import { usePlaylistDetails } from './usePlaylistDetails'
 
 const ALL_TRACKS_ID = 'all'
@@ -17,7 +17,7 @@ export function usePlayerLibrary(options: {
   showNotice: (message: string) => void
   clearNotice: () => void
   /** The audio owner pauses, selects and seeks; its normal pending seek clamps to media duration. */
-  onOpenSharedTrack?: (track: Track, seconds: number | null) => void
+  onOpenSharedTrack?: (track: Track, seconds: number | null, excerpt?: TrackExcerpt) => void
 }) {
   const { showNotice, clearNotice, onOpenSharedTrack } = options
   const store = usePlayerStore()
@@ -29,7 +29,14 @@ export function usePlayerLibrary(options: {
   const loadedPlaylists = shallowRef<LibraryPlaylist[]>([])
   const details = usePlaylistDetails(() =>
     isMusicSourceEnabled(runtimeConfig.value, 'meting')
-      ? runtimeConfig.value.playlists.filter((item) => item.enabled !== false)
+      ? runtimeConfig.value.playlists.filter(
+          (item) =>
+            item.enabled !== false &&
+            (item.type !== 'album' ||
+              loadedPlaylists.value.some(
+                (list) => list.id === collectionKey(item) && !list.trackKeys.length,
+              )),
+        )
       : [],
   )
   const playlists = computed(() => [
@@ -42,6 +49,37 @@ export function usePlayerLibrary(options: {
     }),
   ])
   const selectedPlaylistId = ref('')
+  const albumKeys = computed(() => {
+    const keys = new Map<string, string>()
+    for (const list of loadedPlaylists.value) {
+      if (list.type === 'album') for (const key of list.trackKeys) keys.set(key, list.id)
+    }
+    return keys
+  })
+  function albumKey(track: Track): string | undefined {
+    return (
+      albumKeys.value.get(trackIdentity(track)) ??
+      (track.album?.trim()
+        ? JSON.stringify([track.artist.trim().toLowerCase(), track.album.trim().toLowerCase()])
+        : undefined)
+    )
+  }
+  const albumSuccessors = computed(() => {
+    const pairs = new Map<string, Set<string>>()
+    for (const list of loadedPlaylists.value) {
+      if (list.type !== 'album') continue
+      for (let index = 1; index < list.trackKeys.length; index++) {
+        const previous = list.trackKeys[index - 1]!
+        const successors = pairs.get(previous) ?? new Set<string>()
+        successors.add(list.trackKeys[index]!)
+        pairs.set(previous, successors)
+      }
+    }
+    return pairs
+  })
+  function isAlbumSuccessor(from: Track, to: Track): boolean {
+    return albumSuccessors.value.get(trackIdentity(from))?.has(trackIdentity(to)) ?? false
+  }
   const tracksByKey = computed(
     () => new Map(store.tracks.map((track) => [trackIdentity(track), track])),
   )
@@ -112,12 +150,14 @@ export function usePlayerLibrary(options: {
       const url = new URL(window.location.href)
       const sharedTrackId = url.searchParams.get('share')
       const sharedTime = parseTrackShareTime(url.searchParams.get('t'))
+      const excerpt = trackExcerpt(sharedTime, parseTrackShareTime(url.searchParams.get('end')))
       let shareResolved = false
       const resolveShare = (finished: boolean) => {
         if (!sharedTrackId || shareResolved) return
         const sharedTrack = store.tracks.find((track) => trackMatchesShareId(track, sharedTrackId))
         if (sharedTrack) {
-          if (onOpenSharedTrack) onOpenSharedTrack(sharedTrack, sharedTime)
+          if (onOpenSharedTrack && excerpt) onOpenSharedTrack(sharedTrack, sharedTime, excerpt)
+          else if (onOpenSharedTrack) onOpenSharedTrack(sharedTrack, sharedTime)
           else {
             // Without an audio owner there is no safe way to apply a pending seek.
             store.isPlaying = false
@@ -128,6 +168,7 @@ export function usePlayerLibrary(options: {
           shareResolved = true
           url.searchParams.delete('share')
           url.searchParams.delete('t')
+          url.searchParams.delete('end')
           window.history.replaceState(
             window.history.state,
             '',
@@ -177,6 +218,8 @@ export function usePlayerLibrary(options: {
     playlists,
     selectedPlaylistId,
     playlistTracks,
+    isAlbumSuccessor,
+    albumKey,
     filteredTracks,
     loadTracks,
   }

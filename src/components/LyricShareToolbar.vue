@@ -1,10 +1,23 @@
 <script setup lang="ts">
   import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-  import { Check, ChevronLeft, Copy, Download, Image, Share2, X } from '@lucide/vue'
+  import {
+    BookmarkPlus,
+    Check,
+    ChevronLeft,
+    Copy,
+    Download,
+    Image,
+    Link,
+    Share2,
+    X,
+  } from '@lucide/vue'
+  import { createTrackShareUrl, webTrackShare } from '../platform/web/track-share'
+  import type { TrackExcerpt } from '../core/library/track-share'
   import {
     lyricShareTime,
     lyricShareTimeLabel,
     selectedShareLines,
+    selectedExcerpt,
     type LyricShareSelection,
   } from '../core/lyrics/share'
   import {
@@ -18,8 +31,16 @@
     visible: boolean
     selection: LyricShareSelection
     indices: number[]
+    duration?: number
   }>()
-  const emit = defineEmits<{ close: []; preview: [open: boolean] }>()
+  const emit = defineEmits<{
+    close: []
+    preview: [open: boolean]
+    bookmark: [range: TrackExcerpt, name: string]
+  }>()
+  const naming = ref(false)
+  const bookmarkName = ref('')
+  const nameInput = ref<HTMLInputElement | null>(null)
   const includeTranslation = ref(true)
   const previewOpen = ref(false)
   const previewLeaving = ref(false)
@@ -33,6 +54,37 @@
   const selectedLines = computed(() => selectedShareLines(props.selection.lines, props.indices))
   const hasTranslation = computed(() => selectedLines.value.some((line) => line.translation))
   const time = computed(() => lyricShareTime(selectedLines.value))
+  const range = computed(() =>
+    selectedExcerpt(props.selection.lines, props.indices, props.duration ?? 0),
+  )
+  function nameBookmark() {
+    if (!range.value) return
+    naming.value = true
+    bookmarkName.value = (selectedLines.value[0]?.text ?? '').trim().slice(0, 80)
+    void nextTick(() => {
+      nameInput.value?.focus()
+      nameInput.value?.select()
+    })
+  }
+  function saveBookmark() {
+    if (!range.value || !bookmarkName.value.trim()) return
+    emit('bookmark', range.value, bookmarkName.value)
+    naming.value = false
+    notice.value = '已保存至「设置 → 歌词 → 片段书签」'
+  }
+  async function copyExcerpt() {
+    if (!range.value) return
+    const { start, end } = range.value
+    try {
+      await webTrackShare.copyText(createTrackShareUrl(props.selection.track, start, end))
+      notice.value = '片段链接已复制'
+    } catch {
+      notice.value = '浏览器未能复制链接，请重试'
+    }
+  }
+  watch([() => props.indices, () => props.visible], () => {
+    naming.value = false
+  })
   const cardInput = computed(() =>
     props.visible
       ? {
@@ -72,7 +124,8 @@
   }
 
   function handleEscape(): void {
-    if (previewOpen.value) setPreview(false)
+    if (naming.value) naming.value = false
+    else if (previewOpen.value) setPreview(false)
     else if (!previewLeaving.value) emit('close')
   }
 
@@ -221,6 +274,10 @@
       </section>
     </Transition>
     <footer class="share-footer">
+      <form v-if="naming" class="bookmark-name" @submit.prevent="saveBookmark">
+        <input ref="nameInput" v-model="bookmarkName" aria-label="书签名称" maxlength="80" />
+        <button type="submit" :disabled="!bookmarkName.trim()">保存</button>
+      </form>
       <div class="share-action-row">
         <span class="selection-count" aria-live="polite"
           >{{ indices.length }}<small> / 6</small></span
@@ -237,6 +294,24 @@
           <Image :size="18" />
         </button>
         <span class="action-spacer" />
+        <button
+          type="button"
+          aria-label="添加歌词书签"
+          title="添加歌词书签"
+          :disabled="!range"
+          @click="nameBookmark"
+        >
+          <BookmarkPlus :size="17" />
+        </button>
+        <button
+          type="button"
+          aria-label="复制片段链接"
+          title="复制片段链接"
+          :disabled="!range"
+          @click="copyExcerpt"
+        >
+          <Link :size="17" />
+        </button>
         <button
           class="image-action copy-action"
           type="button"
@@ -299,6 +374,21 @@
 </template>
 
 <style scoped lang="scss">
+  .bookmark-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .bookmark-name input {
+    min-width: 0;
+    flex: 1;
+    padding: 6px 10px;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--text-subtle);
+    border-radius: 8px;
+    font: inherit;
+  }
   .lyric-share-tools {
     grid-column: 1;
     grid-row: 2;

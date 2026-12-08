@@ -109,6 +109,16 @@ describe('validateMusicConfig', () => {
     expect(result.errors.some((e) => e.includes('playlistId'))).toBe(true)
   })
 
+  it('keeps an album distinct from a playlist with the same platform ID', () => {
+    const album = { server: 'netease', type: 'album', playlistId: '123' }
+    const oneOfEach = { ...validConfig, playlists: [...validConfig.playlists, album] }
+    expect(validateMusicConfig(oneOfEach).config?.playlists[1]).toEqual(album)
+    expect(validateMusicConfig({ ...oneOfEach, playlists: [album, album] }).valid).toBe(false)
+    expect(
+      validateMusicConfig({ ...oneOfEach, playlists: [{ ...album, type: 'artist' }] }).valid,
+    ).toBe(false)
+  })
+
   it('rejects duplicate playlists', () => {
     const result = validateMusicConfig({
       ...validConfig,

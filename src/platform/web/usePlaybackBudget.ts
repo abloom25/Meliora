@@ -1,4 +1,5 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import { continuousBufferedSeconds } from './audio-buffer'
 import {
   createFrameBudget,
   shouldConserveAudioBuffer,
@@ -22,19 +23,11 @@ export function usePlaybackBudget(options: {
     const audio = options.getActiveAudio()
     let ahead: number
     try {
+      const ranges = audio.buffered
       ahead =
-        !audio.buffered.length && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+        !ranges.length && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
           ? Infinity
-          : 0
-      for (let index = 0; index < audio.buffered.length; index++) {
-        if (
-          audio.buffered.start(index) <= audio.currentTime + 0.05 &&
-          audio.buffered.end(index) > audio.currentTime
-        ) {
-          ahead = (audio.buffered.end(index) - audio.currentTime) / (audio.playbackRate || 1)
-          break
-        }
-      }
+          : continuousBufferedSeconds(ranges, audio.currentTime, 0.05) / (audio.playbackRate || 1)
     } catch {
       ahead = Number.NaN
     }

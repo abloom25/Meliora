@@ -23,15 +23,14 @@ import type { BeatAnalysisMetrics } from '../../core/analysis/beat-preanalysis-p
 import type { BeatAnalysisMode, Track } from '../../core/types'
 import type { PlaybackResourcePressure } from '../../core/playback/resource-budget'
 import { listeningTrackKey } from '../../core/playback/listening-stats'
+import { sharedAudioCache } from './beat-audio-cache'
 import { isFrequentListeningTrack } from './listening-history'
 import { BEAT_THIS_MODELS, type BeatThisModelId } from '../../core/analysis/beat-this-models'
 import { LruCache } from '../../core/util/lru-cache'
-import { measureMixSilence, type MixAnalysis, type MixSilence } from '../../core/audio/smart-mix'
-import type { BeatAudioData } from './beat-audio-cache'
+import type { MixAnalysis, MixSilence } from '../../core/audio/smart-mix'
 import {
   buildBeatTimeline,
   persistKnownBeatCheckpoint,
-  protectBeatAudioSource,
   type BeatTimelineBuilder,
 } from './beat-preanalysis'
 import { continuousBeatCoverage, type BeatPlaybackState } from '../../core/analysis/beat-scheduling'
@@ -81,12 +80,6 @@ interface AnalysisJob {
   listeners: Set<(playback: BeatPlaybackState) => void>
   yieldListeners: Set<() => void>
   yielding: boolean
-}
-
-interface SchedulingPause {
-  foregroundFirst: boolean
-  grant(): void
-  cancel(): void
 }
 
 const idleStatus = (): BeatBuildStatus => ({ phase: 'idle', progress: 0, error: null })
@@ -139,9 +132,9 @@ export function useBeatPreanalysis(
   const jobRevision = shallowRef(0)
   const backgroundFailures = new Map<string, string>()
   const buildMetrics = new LruCache<string, BeatAnalysisMetrics>(3)
-  const mixSilence = new LruCache<string, { identity?: string; cues: MixSilence }>(4)
-  const schedulingPauses = new Set<SchedulingPause>()
-  let activePause: SchedulingPause | null = null
+  const revisions = new WeakMap<BeatTimeline, number>()
+  const mixSilence = new LruCache<string, MixSilence>(4)
+  const checkedMixTimelines = new WeakSet<BeatTimeline>()
   let job: AnalysisJob | null = null
   let disposed = false
   let startedSource: string | null = null
@@ -150,11 +143,11 @@ export function useBeatPreanalysis(
   let refilling = false
   let decision = '等待播放开始'
   const debugSnapshot = shallowRef<BeatSchedulerDebug | null>(null)
-  watch(options.source, (source) => protectBeatAudioSource(source || null), {
+  watch(options.source, (source) => sharedAudioCache.protectPcm(source || null), {
     immediate: true,
     flush: 'sync',
   })
-  onBeforeUnmount(() => protectBeatAudioSource(null))
+  onBeforeUnmount(() => sharedAudioCache.protectPcm(null))
   watch(
     () => {
       const track = options.track?.value
@@ -191,8 +184,6 @@ export function useBeatPreanalysis(
     const source = options.source.value
     const runnable =
       canAnalyse() &&
-      (!schedulingPauses.size ||
-        (!activePause && pauseNeedsForegroundBuffer(schedulingPauses.values().next().value))) &&
       startedSource === source &&
       (!options.getPlaybackState || state.playing) &&
       !state.seeking &&
@@ -389,6 +380,7 @@ export function useBeatPreanalysis(
   }
 
   function remember(candidate: AnalysisJob, result: BeatTimeline): void {
+    revisions.set(result, (revisions.get(result) ?? 0) + 1)
     if (candidate.checkpoint) {
       candidate.checkpoint = { ...candidate.checkpoint, timeline: result }
       checkpoints.set(result, candidate.checkpoint)
@@ -454,73 +446,6 @@ export function useBeatPreanalysis(
     } else cancelJob(retainCurrent)
   }
 
-  function pauseNeedsForegroundBuffer(pause?: SchedulingPause): boolean {
-    if (
-      !pause?.foregroundFirst ||
-      !canAnalyse() ||
-      !options.source.value ||
-      startedSource !== options.source.value ||
-      currentStatus.value.phase === 'error'
-    )
-      return false
-    const state = playbackState()
-    // When live work cannot advance, a manual/rolling diagnostic must not wait
-    // forever for a watermark that only normal playback can fill.
-    if ((options.getPlaybackState && !state.playing) || state.seeking) return false
-    const duration = timeline.value?.durationSeconds ?? options.durationSeconds?.value ?? 0
-    if (!Number.isFinite(duration) || duration <= 0) return false
-    const remaining = Math.max(0, duration - state.timeSeconds)
-    return (
-      coverage(timeline.value, state.timeSeconds) + 0.01 <
-      Math.min(remaining, watermarks(timeline.value, state).high)
-    )
-  }
-
-  /** Lease the worker/PCM slot without disabling already available highlights. */
-  function acquirePause(
-    signal: AbortSignal,
-    pauseOptions: { foregroundFirst?: boolean } = {},
-  ): Promise<() => void> {
-    if (disposed || signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'))
-    return new Promise<() => void>((resolve, reject) => {
-      let granted = false
-      let released = false
-      const release = (resume = true): void => {
-        if (released) return
-        released = true
-        signal.removeEventListener('abort', abort)
-        schedulingPauses.delete(request)
-        if (activePause === request) activePause = null
-        if (resume) reconcile()
-      }
-      const cancel = (resume: boolean): void => {
-        if (granted || released) return
-        release(resume)
-        reject(new DOMException('Aborted', 'AbortError'))
-      }
-      const abort = (): void => cancel(true)
-      const request: SchedulingPause = {
-        foregroundFirst: pauseOptions.foregroundFirst === true,
-        grant(): void {
-          if (released || signal.aborted) {
-            abort()
-            return
-          }
-          granted = true
-          activePause = request
-          // Once granted, the owner releases only after its worker has settled.
-          // Auto-releasing on abort could overlap its cleanup with a live refill.
-          signal.removeEventListener('abort', abort)
-          resolve(() => release())
-        },
-        cancel: () => cancel(false),
-      }
-      schedulingPauses.add(request)
-      signal.addEventListener('abort', abort, { once: true })
-      reconcile()
-    })
-  }
-
   function clearCurrent(): void {
     lastPriorityKey = ''
     refilling = false
@@ -555,15 +480,7 @@ export function useBeatPreanalysis(
     job = candidate
     publish(candidate)
     const signal = candidate.controller.signal
-    const rememberSilence = (audio: BeatAudioData): void => {
-      if (!options.smartMixEnabled?.value || !isLive(candidate)) return
-      const previous = mixSilence.peek(source)
-      if (previous && previous.identity === audio.identity) return
-      mixSilence.set(source, {
-        identity: audio.identity,
-        cues: measureMixSilence(audio.channels, audio.sampleRate),
-      })
-    }
+    const readMixSilence = options.smartMixEnabled?.value === true
     void Promise.resolve()
       .then(() => {
         signal.throwIfAborted()
@@ -577,7 +494,13 @@ export function useBeatPreanalysis(
           },
           {
             durationSeconds: candidate.durationSeconds,
-            ...(options.smartMixEnabled?.value ? { onDecodedAudio: rememberSilence } : {}),
+            ...(readMixSilence
+              ? {
+                  onMixSilence: (cues: MixSilence) => {
+                    if (isLive(candidate)) mixSilence.set(source, cues)
+                  },
+                }
+              : {}),
             ...(trackKey
               ? { persistent: { trackKey, eligible: () => isFrequentListeningTrack(trackKey) } }
               : {}),
@@ -623,6 +546,7 @@ export function useBeatPreanalysis(
             },
             onPartial: (partial) => {
               if (!isLive(candidate)) return
+              revisions.set(partial, (revisions.get(partial) ?? 0) + 1)
               candidate.timeline = partial
               candidate.status = {
                 ...candidate.status,
@@ -639,6 +563,7 @@ export function useBeatPreanalysis(
       .then((result) => {
         if (!isLive(candidate)) return
         candidate.timeline = result
+        if (readMixSilence) checkedMixTimelines.add(result)
         remember(candidate, result)
         candidate.status = cachedStatus(result)
         publish(candidate)
@@ -667,20 +592,24 @@ export function useBeatPreanalysis(
       })
   }
 
+  function needsCachedMixSilence(saved: BeatTimeline | null, source: string): boolean {
+    if (
+      !saved ||
+      !options.smartMixEnabled?.value ||
+      checkedMixTimelines.has(saved) ||
+      mixSilence.has(source)
+    )
+      return false
+    const checkpoint = checkpoints.get(saved)
+    return !!checkpoint && !checkpoint.mixSilence?.edgePower
+  }
+
   function reconcile(): void {
     try {
       if (disposed) return
       if (options.resourcePressure?.value === 'buffering') {
         decision = '音频缓冲不足，保存断点并优先加载音乐'
         if (job) yieldJob(job, true)
-        return
-      }
-      const waitingForForeground =
-        !activePause && pauseNeedsForegroundBuffer(schedulingPauses.values().next().value)
-      if (schedulingPauses.size && !waitingForForeground) {
-        decision = job ? '正在保存断点，为曲线对比让出资源' : '曲线对比中，暂停新增预分析'
-        if (job) yieldJob(job, true)
-        else if (!activePause) schedulingPauses.values().next().value?.grant()
         return
       }
       if (options.unavailableReason?.value) {
@@ -738,11 +667,7 @@ export function useBeatPreanalysis(
       const full = currentStatus.value.phase === 'ready'
       if (full || (timeline.value && available + 0.01 >= Math.min(remaining, limits.high)))
         refilling = false
-      else if (
-        waitingForForeground ||
-        !timeline.value ||
-        available + 0.01 < Math.min(remaining, limits.low)
-      )
+      else if (!timeline.value || available + 0.01 < Math.min(remaining, limits.low))
         refilling = true
       if (job) {
         decision = foregroundJob
@@ -753,8 +678,8 @@ export function useBeatPreanalysis(
         if (!foregroundJob && refilling) yieldJob(job)
         return
       }
-      if (refilling) {
-        decision = '当前歌曲低于水位，优先续建'
+      if (refilling || needsCachedMixSilence(timeline.value, source)) {
+        decision = refilling ? '当前歌曲低于水位，优先续建' : '读取当前歌曲的混音入点和尾点'
         begin(source, options.durationSeconds?.value)
         return
       }
@@ -774,7 +699,10 @@ export function useBeatPreanalysis(
         )
           return false
         const saved = cache.get(key) ?? null
-        return coverage(saved, 0) + 0.01 < Math.min(INTRO_SECONDS, target.durationSeconds!)
+        return (
+          coverage(saved, 0) + 0.01 < Math.min(INTRO_SECONDS, target.durationSeconds!) ||
+          needsCachedMixSilence(saved, target.source)
+        )
       })
       if (next) {
         decision =
@@ -820,7 +748,6 @@ export function useBeatPreanalysis(
     options.source,
     () => {
       startedSource = null
-      for (const pause of [...schedulingPauses]) pause.cancel()
       clearCurrent()
       // Preserve a matching promoted neighbour through the source/play-event gap.
       if (job && job.key !== cacheKey(options.source.value)) cancelJob()
@@ -866,9 +793,9 @@ export function useBeatPreanalysis(
     () => reconcile(),
     { flush: 'sync' },
   )
+  watch(() => options.smartMixEnabled?.value, reconcile)
   onBeforeUnmount(() => {
     disposed = true
-    for (const pause of [...schedulingPauses]) pause.cancel()
     debugSnapshot.value = null
     reset()
     backgroundFailures.clear()
@@ -890,16 +817,17 @@ export function useBeatPreanalysis(
     mixAnalysis(source: string): MixAnalysis {
       const key = cacheKey(source)
       const result = job?.key === key && isLive(job) ? job.timeline : null
+      const saved = result ?? cache.peek(key) ?? null
       return {
-        timeline: result ?? cache.peek(key) ?? null,
-        silence: mixSilence.peek(source)?.cues,
+        timeline: saved,
+        revision: saved ? revisions.get(saved) : undefined,
+        silence: (saved && checkpoints.get(saved)?.mixSilence) || mixSilence.peek(source),
       }
     },
     start,
     reset,
     retry,
     prioritize,
-    acquirePause,
     debugSnapshot: readonly(debugSnapshot),
   }
 }

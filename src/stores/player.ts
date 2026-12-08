@@ -4,6 +4,7 @@ import type { BeatAnalysisMode, PlayMode, PlayerSettings, Track } from '../core/
 import { settingsStore } from '../platform/settings-store'
 import { createDefaultEqualizer, sanitizeEqualizer } from '../core/audio/equalizer'
 import { nextPlayMode } from '../core/audio/queue'
+import type { ActiveMix } from '../core/audio/smart-mix'
 import { normalizeTrackId } from '../core/library/track-id'
 import { sanitizeBeatFlashRate } from '../core/analysis/beat-envelope'
 import {
@@ -25,6 +26,7 @@ const CURRENT_SETTINGS_VERSION = 2
 
 const defaultSettings: PlayerSettings = {
   volume: 0.72,
+  loudnessMode: 'off',
   playMode: 'loop',
   smoothTrackChange: true,
   autoTransitionMode: 'standard',
@@ -63,6 +65,8 @@ export function migrateSettings(saved: SavedPlayerSettings): PlayerSettings {
   const input = saved && typeof saved === 'object' ? saved : {}
   return {
     volume: sanitizeNumber(input.volume, defaultSettings.volume, 0, 1),
+    loudnessMode:
+      input.loudnessMode === 'track' || input.loudnessMode === 'album' ? input.loudnessMode : 'off',
     playMode: sanitizePlayMode(input.playMode),
     smoothTrackChange: sanitizeBoolean(input.smoothTrackChange, defaultSettings.smoothTrackChange),
     autoTransitionMode: input.autoTransitionMode === 'smart-mix' ? 'smart-mix' : 'standard',
@@ -185,6 +189,7 @@ export const usePlayerStore = defineStore('player', () => {
     restored?.currentTrackId ?? (lastTrackId ? normalizeTrackId(lastTrackId) : null),
   )
   const isPlaying = ref(false)
+  const activeMix = ref<ActiveMix | null>(null)
   const currentTime = ref(restored?.position ?? 0)
   const resumePosition = ref(restored?.position ?? 0)
   const hasResumePosition = computed(() => resumePosition.value > 0)
@@ -218,8 +223,9 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   const trackById = computed(() => new Map(tracks.value.map((track) => [track.id, track])))
+  const availableQueueIds = computed(() => queue.value.map((track) => track.id))
   const queueIndexById = computed(
-    () => new Map(queue.value.map((track, index) => [track.id, index])),
+    () => new Map(availableQueueIds.value.map((id, index) => [id, index])),
   )
 
   const currentTrack = computed(() =>
@@ -331,13 +337,44 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
+  type Prediction = {
+    journey: QueueJourney
+    ids: readonly string[]
+    current: string | null
+    mode: PlayMode
+    id: string | null
+    skipped: string[]
+  }
+  const predictions = new Map<string, Prediction>()
   function peek(
     direction: 'next' | 'previous',
     manual: boolean,
     unavailable: (id: string) => boolean,
   ): Track | null {
     if (!queue.value.length) return null
-    const availableIds = queue.value.map((track) => track.id)
+    const availableIds = availableQueueIds.value
+    const index = queueIndexById.value
+    const key = direction + Number(manual)
+    const previous = predictions.get(key)
+    const trackAt = (id: string | null) =>
+      id === null ? null : (queue.value[index.get(id)!] ?? null)
+    if (
+      previous &&
+      previous.ids === availableIds &&
+      previous.journey === journey &&
+      previous.current === currentTrackId.value &&
+      previous.mode === settings.value.playMode &&
+      (!previous.id || !unavailable(previous.id)) &&
+      previous.skipped.every(unavailable)
+    )
+      return trackAt(previous.id)
+    // Recheck skipped IDs on cache hits: a failed source can recover by TTL or URL replacement.
+    const skipped = new Set<string>()
+    const blocked = (id: string) => {
+      const failed = unavailable(id)
+      if (failed) skipped.add(id)
+      return failed
+    }
     if (settings.value.playMode === 'shuffle' && direction === 'next') {
       // Keep not-yet-loaded IDs in the round; progressive loading must not redraw it.
       journey = prepareQueueJourney(journey, queueIds, currentTrackId.value, Math.random)
@@ -351,16 +388,15 @@ export const usePlayerStore = defineStore('player', () => {
         settings.value.playMode,
         direction,
         manual,
-        unavailable,
+        blocked,
+        index,
       )
     let id = readPlannedId()
     if (
       !id &&
       direction === 'next' &&
       settings.value.playMode === 'shuffle' &&
-      availableIds.some(
-        (candidate) => candidate !== currentTrackId.value && !unavailable(candidate),
-      )
+      availableIds.some((candidate) => candidate !== currentTrackId.value && !blocked(candidate))
     ) {
       // A round whose remaining songs all failed must not stop an otherwise usable queue.
       journey = prepareQueueJourney(
@@ -372,7 +408,15 @@ export const usePlayerStore = defineStore('player', () => {
       id = readPlannedId()
       scheduleSessionSave()
     }
-    return id ? (queue.value.find((track) => track.id === id) ?? null) : null
+    predictions.set(key, {
+      ids: availableIds,
+      journey,
+      current: currentTrackId.value,
+      mode: settings.value.playMode,
+      id,
+      skipped: [...skipped],
+    })
+    return trackAt(id)
   }
 
   function peekNext(
@@ -582,6 +626,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   return {
     tracks,
+    trackById: (id: string) => trackById.value.get(id),
     queue,
     queueVersion,
     currentTrackVersion,
@@ -589,6 +634,7 @@ export const usePlayerStore = defineStore('player', () => {
     currentTrack,
     currentIndex,
     isPlaying,
+    activeMix,
     currentTime,
     resumePosition,
     hasResumePosition,

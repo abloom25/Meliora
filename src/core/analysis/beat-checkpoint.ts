@@ -1,4 +1,5 @@
 import { continuousBeatCoverage } from './beat-scheduling'
+import type { MixSilence } from '../audio/smart-mix'
 import { snapshotBeatTimeline, type BeatTimeline, type BeatTimeRange } from './beat-timeline'
 
 export interface BeatCheckpointSignature {
@@ -18,6 +19,7 @@ export interface BeatThisSeamCheckpoint {
 }
 
 export interface BeatAnalysisCheckpoint {
+  mixSilence?: MixSilence
   version: 1
   signature: BeatCheckpointSignature
   timeline: BeatTimeline

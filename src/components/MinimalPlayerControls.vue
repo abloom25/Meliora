@@ -1,17 +1,19 @@
 <script setup lang="ts">
   import { Pause, Play, SkipForward } from '@lucide/vue'
   import { computed } from 'vue'
+  import type { ActiveMix } from '../core/audio/smart-mix'
 
   const props = withDefaults(
     defineProps<{
       isPlaying: boolean
       currentTime: number
       duration: number
+      mix?: ActiveMix | null
       disabled?: boolean
       onToggle: () => void
       onNext: () => void
     }>(),
-    { disabled: false },
+    { disabled: false, mix: null },
   )
 
   const safeDuration = computed(() =>
@@ -66,6 +68,7 @@
         viewBox="0 0 64 64"
         role="progressbar"
         aria-label="播放进度"
+        :aria-description="mix ? `${mix.outgoing} 淡出，${mix.incoming} 淡入` : undefined"
         aria-valuemin="0"
         aria-valuemax="100"
         :aria-valuenow="progress"
@@ -74,6 +77,18 @@
       >
         <circle class="minimal-progress-track" cx="32" cy="32" r="28" />
         <circle
+          v-if="mix"
+          class="mix-ring-tail"
+          cx="32"
+          cy="32"
+          r="28"
+          pathLength="100"
+          :stroke-dasharray="`${mix.outgoingPosition * 100} 100`"
+          :opacity="mix.outgoingGain"
+          transform="rotate(-90 32 32)"
+        />
+        <circle
+          :class="{ incoming: mix }"
           class="minimal-progress-fill"
           cx="32"
           cy="32"
@@ -197,6 +212,13 @@
 
   .minimal-progress-track {
     stroke: rgba(255, 255, 255, 0.16);
+  }
+  .mix-ring-tail {
+    stroke: rgba(255, 255, 255, 0.9);
+  }
+  .minimal-progress-fill.incoming {
+    stroke: var(--accent);
+    transition: none;
   }
 
   .minimal-progress-fill {

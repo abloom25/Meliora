@@ -152,6 +152,20 @@ describe('player artwork readiness', () => {
     expect(image.decode).toHaveBeenCalledOnce()
   })
 
+  it('reuses the decoded album cover and its theme as the next track starts', async () => {
+    const current = ref<Track | null>({ ...track })
+    const { wrapper, artwork } = mountArtwork(current)
+    const image = await loadImage(wrapper)
+    current.value = { ...track, id: 'second-track', title: 'Next song' }
+    await flushUpdates()
+
+    expect(wrapper.get('img').element).toBe(image)
+    expect(image.alt).toBe('Next song')
+    expect(artwork.mainCoverReadyTrackId.value).toBe('second-track')
+    expect(image.decode).toHaveBeenCalledOnce()
+    expect(extractThemeColor).toHaveBeenCalledOnce()
+  })
+
   it('keeps the retained foreground visible after a layout hides and restores it without another load event', async () => {
     const { wrapper, hidden, artwork } = mountArtwork()
     const image = await loadImage(wrapper)
@@ -285,7 +299,7 @@ describe('player artwork readiness', () => {
     current.value = { ...track, id: 'new-track', cover: '/new-artwork.jpg' }
     await flushUpdates()
     await loadImage(wrapper)
-    artwork.handleMainCoverError(track.id, `${track.id}\n${track.cover}`)
+    artwork.handleMainCoverError(track.id, track.cover!)
 
     expect(artwork.mainCoverReadyTrackId.value).toBe('new-track')
     expect(artwork.failedCovers.value.has(track.cover!)).toBe(false)
@@ -303,7 +317,7 @@ describe('player artwork readiness', () => {
     const event = new Event('error')
     Object.defineProperty(event, 'currentTarget', { value: original })
 
-    artwork.handleMainCoverError(track.id, `${track.id}\n${track.cover}`, event)
+    artwork.handleMainCoverError(track.id, track.cover!, event)
 
     expect(artwork.mainCoverReadyTrackId.value).toBe(track.id)
     expect(artwork.mainCoverItems.value[0]?.corsRetried).toBe(false)

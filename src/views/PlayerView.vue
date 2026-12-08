@@ -23,7 +23,6 @@
     Shuffle,
     X,
   } from '@lucide/vue'
-  import { hasTrackLyricsSource } from '../services/lyrics'
   import { usePlayerStore } from '../stores/player'
   import { useLibraryStore } from '../stores/library'
   import { usePlayerLibrary } from '../composables/usePlayerLibrary'
@@ -32,11 +31,13 @@
   import { useAudioPlayer } from '../composables/useAudioPlayer'
   import { useLyricsWindow } from '../platform/web/useLyricsWindow'
   import { useRuntimeDebug } from '../platform/web/useRuntimeDebug'
-  import { readBeatAudioCacheUsage } from '../platform/web/beat-preanalysis'
+  import { readAudioCacheUsage } from '../platform/web/beat-audio-cache'
   import { usePwaInstall } from '../platform/web/usePwaInstall'
   import { useSleepTimer } from '../composables/useSleepTimer'
   import { useFullscreen } from '../platform/web/useFullscreen'
   import { useTrackShare } from '../composables/useTrackShare'
+  import { useLyricShareSelection } from '../composables/useLyricShareSelection'
+  import { usePlayerLyricsDisplay } from '../composables/usePlayerLyricsDisplay'
   import { useKeyboardShortcuts } from '../composables/useKeyboardShortcuts'
   import { useHaptic } from '../platform/web/useHaptic'
   import { useDeviceDetection } from '../platform/web/useDeviceDetection'
@@ -46,12 +47,17 @@
   import Dropdown from '../components/Dropdown.vue'
   import PlayerControls from '../components/PlayerControls.vue'
   import MinimalPlayerControls from '../components/MinimalPlayerControls.vue'
-  import SettingsPanel from '../components/SettingsPanel.vue'
   import TrackList from '../components/TrackList.vue'
   import Toast from '../components/Toast.vue'
-  import type { LyricAvailability, LyricStatus, LyricsSnapshot, Track } from '../core/types'
+  import type { Track } from '../core/types'
+  import type { DebugTab } from '../core/analysis/player-debug'
   import type { LyricsDebugSnapshot } from '../core/diagnostics/lyrics-debug'
-  import { MAX_SHARED_LYRIC_LINES, type LyricShareSelection } from '../core/lyrics/share'
+  import type { LyricShareSelection } from '../core/lyrics/share'
+  import { lyricShareTimeLabel } from '../core/lyrics/share'
+  import { trackMatchesShareId } from '../core/library/tracks'
+  import type { LyricBookmark } from '../core/lyrics/bookmarks'
+  import { listeningTrackKey } from '../core/playback/listening-stats'
+  import { createTrackShareUrl, webTrackShare } from '../platform/web/track-share'
 
   const LyricShareToolbar = defineAsyncComponent(
     () => import('../components/LyricShareToolbar.vue'),
@@ -105,9 +111,9 @@
   // 队列小频谱 meter 由 TrackList 暴露,--spectrum-level-N 同样走 RAF 直写
   const trackListRef = ref<InstanceType<typeof TrackList> | null>(null)
 
-  const settingsAvailable = computed(() => tracks.value.length > 0)
+  const hasTracks = computed(() => tracks.value.length > 0)
   const debugAvailable = computed(
-    () => import.meta.env.DEV && settingsAvailable.value && settings.value.debugPanelEnabled,
+    () => import.meta.env.DEV && hasTracks.value && settings.value.debugPanelEnabled,
   )
   const {
     listOpen,
@@ -131,23 +137,107 @@
     phoneDevice,
     isCompactLandscape,
     isMobileSheet,
-    settingsAvailable,
+    settingsAvailable: hasTracks,
     debugAvailable,
     autoHideChrome: () => settings.value.autoHideChrome,
     triggerHaptic,
   })
-  const debugEnabled = computed(() => debugAvailable.value && debugOpen.value)
-  const beatComparisonVisible = ref(false)
-  const lyricsDebug = shallowRef<LyricsDebugSnapshot | null>(null)
-  const { snapshot: runtimeDebug } = useRuntimeDebug(debugEnabled, {
-    readAudioCacheUsage: readBeatAudioCacheUsage,
+  const SettingsPanel = shallowRef<typeof import('../components/SettingsPanel.vue').default>()
+  const settingsLoadFailed = ref(false)
+  async function loadSettingsPanel() {
+    settingsLoadFailed.value = false
+    try {
+      SettingsPanel.value = (await import('../components/SettingsPanel.vue')).default
+    } catch {
+      settingsLoadFailed.value = true
+    }
+  }
+  watch(settingsOpen, (open) => {
+    if (open && !SettingsPanel.value) void loadSettingsPanel()
   })
-  watch(debugEnabled, (enabled) => {
+  function reloadPage() {
+    window.location.reload()
+  }
+  const debugEnabled = computed(() => debugAvailable.value && debugOpen.value)
+  const debugTab = ref<DebugTab>('beat')
+  const lyricsDebugEnabled = computed(() => debugEnabled.value && debugTab.value === 'lyrics')
+  watch(
+    debugEnabled,
+    (open) => {
+      if (!open) debugTab.value = 'beat'
+    },
+    { flush: 'sync' },
+  )
+  const lyricsDebug = shallowRef<LyricsDebugSnapshot | null>(null)
+  const { snapshot: runtimeDebug } = useRuntimeDebug(
+    computed(() => debugEnabled.value && debugTab.value === 'runtime'),
+    {
+      readAudioCacheUsage,
+    },
+  )
+  watch(lyricsDebugEnabled, (enabled) => {
     if (!enabled) lyricsDebug.value = null
+  })
+  watch(
+    currentTrackId,
+    () => {
+      lyricsDebug.value = null
+    },
+    { flush: 'sync' },
+  )
+
+  const notice = ref('')
+  let noticeTimer = 0
+  const {
+    runtimeConfig,
+    query,
+    loading,
+    loadFailed,
+    sourceWarning,
+    playlists,
+    selectedPlaylistId,
+    albumKey,
+    isAlbumSuccessor,
+    playlistTracks,
+    filteredTracks,
+    loadTracks,
+  } = usePlayerLibrary({
+    showNotice,
+    clearNotice,
+    onOpenSharedTrack: (track, seconds, range) => {
+      if (range) {
+        openExcerpt(track, range, false)
+        showNotice('已定位到歌词片段，按播放键开始试听')
+        return
+      }
+      pause()
+      store.selectTrack(track, store.tracks)
+      seek(seconds ?? 0)
+    },
+  })
+  // Sleep Timer composable
+  const {
+    sleepBoundary,
+    setSleepBoundary,
+    sleepTimerMinutes,
+    sleepTimerRemaining,
+    sleepTimerOptions,
+    sleepTimerDisplayMinutes,
+    sleepTimerProgress,
+    formatSleepTimerRemaining,
+    handleSleepTimerInput,
+    handleSleepTimerChange,
+  } = useSleepTimer({
+    onPause: () => pause(),
+    onShowNotice: showNotice,
   })
 
   const {
     preloadMessage,
+    excerpt,
+    openExcerpt,
+    clearExcerpt,
+    setBoundary,
     spectrumAvailable,
     toggle,
     pause,
@@ -159,23 +249,23 @@
     retryBeatBuild,
     beatDebug,
     beatSchedulerDebug,
-    beatComparison,
-    canCompareBeats,
-    startBeatComparison,
-    stopBeatComparison,
-    beatComparisonRecording,
-    exportBeatComparison,
-    beatComparisonExporting,
-    beatComparisonExportError,
     audioPreloadDebug,
+    playbackDebug,
+    transitionStatus,
+    lastTransition,
     listeningStats,
     clearListeningHistory,
     getPlaybackSeconds,
     getLyricsPlaybackState,
     subscribeLyricsPlayback,
   } = useAudioPlayer({
+    isAlbumSuccessor: (from, to) => isAlbumSuccessor(from, to),
+    albumKey,
+    sleepBoundary,
+    onSetSleepBoundary: setSleepBoundary,
+    showNotice,
     debugEnabled,
-    beatComparisonEnabled: beatComparisonVisible,
+    debugTab,
     getBeatTargets: () => [artworkBackgroundRef.value, backgroundOverlayRef.value],
     getSpectrumTargets: () => [trackListRef.value?.spectrumMeter],
   })
@@ -197,27 +287,12 @@
     currentTrack,
     isPlaying,
     currentTime,
-    debugEnabled,
+    debugEnabled: lyricsDebugEnabled,
     lyricAnimation: computed(() => settings.value.lyricAnimation),
     lyricScale: computed(() => settings.value.lyricScale),
     lyricWindowScale: computed(() => settings.value.lyricWindowScale),
   })
   const { canInstall, isInstalled, install, iosInstallAvailable } = usePwaInstall()
-
-  // Sleep Timer composable
-  const {
-    sleepTimerMinutes,
-    sleepTimerRemaining,
-    sleepTimerOptions,
-    sleepTimerDisplayMinutes,
-    sleepTimerProgress,
-    formatSleepTimerRemaining,
-    handleSleepTimerInput,
-    handleSleepTimerChange,
-  } = useSleepTimer({
-    onPause: pause,
-    onShowNotice: showNotice,
-  })
 
   // Fullscreen composable
   const { fullscreenActive, fullscreenSupported, toggleFullscreenMode } = useFullscreen({
@@ -231,7 +306,34 @@
     onShowNotice: showNotice,
   })
 
-  // Keyboard shortcuts composable
+  const {
+    mobileView,
+    lyricsEnabled,
+    lyricAvailability,
+    lyricsSnapshot,
+    lyricsAvailable,
+    lyricsVisible,
+    lyricsPanelActive,
+    songLyricStatus,
+    songLyricSource,
+    songHasWordTiming,
+    minimalLyricMessage,
+    selectMobileView,
+    revealLyrics,
+    showMobileLyrics,
+    toggleLyrics,
+    handleLyricAvailability,
+    handleLyricsSnapshot,
+  } = usePlayerLyricsDisplay({
+    currentTrack,
+    currentTrackId,
+    hasTracks,
+    isMobileSheet,
+    isMinimalPlayer,
+    onSelection: () => triggerHaptic('selection'),
+    onSnapshot: setLyricsWindowSnapshot,
+  })
+
   useKeyboardShortcuts({
     currentTime,
     duration,
@@ -242,38 +344,36 @@
     onToggleLyrics: toggleLyrics,
   })
 
-  const mobileView = ref<'cover' | 'lyrics'>('cover')
-  const lyricsEnabled = ref(true)
-  const lyricAvailability = ref<LyricAvailability>('unavailable')
-  const lyricsSnapshot = shallowRef<LyricsSnapshot | null>(null)
-  const lyricShareSelection = shallowRef<LyricShareSelection | null>(null)
-  const lyricShareOpen = ref(false)
-  const lyricSharePreviewOpen = ref(false)
-  const lyricShareIndices = ref<number[]>([])
   const lyricsPanelRef = ref<InstanceType<typeof LyricsPanel> | null>(null)
   const getCalibrationLyrics = () => lyricsPanelRef.value?.getCalibrationLyrics() ?? null
-  const notice = ref('')
-  const {
-    runtimeConfig,
-    query,
-    loading,
-    loadFailed,
-    sourceWarning,
-    playlists,
-    selectedPlaylistId,
-    playlistTracks,
-    filteredTracks,
-    loadTracks,
-  } = usePlayerLibrary({
-    showNotice,
-    clearNotice,
-    onOpenSharedTrack: (track, seconds) => {
-      pause()
-      store.selectTrack(track, store.tracks)
-      seek(seconds ?? 0)
-    },
-  })
   const library = useLibraryStore()
+  function bookmarkTrack(mark: LyricBookmark) {
+    const track =
+      tracks.value.find((item) => listeningTrackKey(item) === mark.trackKey) ??
+      tracks.value.find((item) => trackMatchesShareId(item, mark.shareId))
+    if (!track) showNotice('当前曲库中找不到这首歌')
+    return track
+  }
+  function playBookmark(mark: LyricBookmark) {
+    const track = bookmarkTrack(mark)
+    if (!track) return
+    closePanelsAnimated()
+    openExcerpt(track, mark, true)
+  }
+  async function shareBookmark(mark: LyricBookmark) {
+    const track = bookmarkTrack(mark)
+    if (!track) return
+    try {
+      await webTrackShare.copyText(createTrackShareUrl(track, mark.start, mark.end))
+      showNotice('片段链接已复制')
+    } catch {
+      showNotice('浏览器未能复制链接，请重试')
+    }
+  }
+  function changeSleepMinutes(value: number) {
+    if (sleepBoundary.value) setBoundary(null)
+    handleSleepTimerChange(value)
+  }
   const favoriteIds = computed(() =>
     tracks.value.filter(library.isFavorite).map((track) => track.id),
   )
@@ -293,6 +393,7 @@
     handleMainCoverLoaded,
     handleMainCoverError,
   } = usePlayerArtwork(currentTrack, settings)
+  const currentAlbum = computed(() => currentTrack.value?.album?.trim())
   const currentDisplayTitle = computed(() => {
     const track = currentTrack.value
     if (!track) return null
@@ -301,27 +402,19 @@
       versions: track.titleVersions ?? [],
     }
   })
-  const lyricsAvailable = computed(() => lyricAvailability.value !== 'unavailable')
-  const lyricsLayoutVisible = computed(
-    () => isMinimalPlayer.value || (lyricsEnabled.value && lyricsAvailable.value),
-  )
-  const lyricsVisible = computed(
-    () => isMinimalPlayer.value || (lyricsLayoutVisible.value && lyricsAvailable.value),
-  )
-  const lyricsPanelActive = computed(() =>
-    isMobileSheet.value
-      ? lyricsVisible.value && mobileView.value === 'lyrics'
-      : lyricsVisible.value,
-  )
-  watch(lyricsPanelActive, (active) => {
-    if (!active) lyricShareOpen.value = false
-  })
-  watch(lyricShareOpen, (open) => {
-    if (!open) lyricSharePreviewOpen.value = false
-  })
+  const {
+    selection: lyricShareSelection,
+    indices: lyricShareIndices,
+    open: lyricShareOpen,
+    previewOpen: lyricSharePreviewOpen,
+    start: startLyricShare,
+    toggleLine: toggleShareLine,
+    close: closeLyricShare,
+    release: releaseLyricShare,
+  } = useLyricShareSelection(currentTrackId, lyricsPanelActive, showNotice)
   usePlayerLayoutMotion({
     layoutKey: () =>
-      `${viewportMode.value}:${minimalArtworkVisible.value}:${minimalMetadataPlacement.value}:${lyricsLayoutVisible.value}:${mobileView.value}`,
+      `${viewportMode.value}:${minimalArtworkVisible.value}:${minimalMetadataPlacement.value}:${lyricsVisible.value}:${mobileView.value}`,
     getTargets: () => [
       {
         key: 'cover',
@@ -363,6 +456,7 @@
   // 设置面板的入参按语义收成两组:定时关闭的状态、以及由各 composable 决定的能力开关。
   // 面板本身只读它们,不关心这些能力从哪来
   const settingsSleepTimer = computed(() => ({
+    boundary: sleepBoundary.value,
     minutes: sleepTimerMinutes.value,
     remaining: sleepTimerRemaining.value,
     displayMinutes: sleepTimerDisplayMinutes.value,
@@ -381,23 +475,6 @@
     isInstalled: isInstalled.value,
     iosInstallAvailable: iosInstallAvailable.value,
   }))
-  // 只将歌词的语义信息送入设置,活跃行变化不触发整块歌曲信息刷新。
-  const songLyricStatus = computed<LyricStatus>(
-    () =>
-      lyricsSnapshot.value?.status ?? (lyricAvailability.value === 'loading' ? 'loading' : 'idle'),
-  )
-  const songLyricSource = computed(() => lyricsSnapshot.value?.source ?? null)
-  const minimalLyricMessage = computed(() => {
-    if (!currentTrack.value) return tracks.value.length ? '点击播放开始听歌' : '暂无歌曲'
-    if (songLyricStatus.value === 'error') return '歌词加载失败'
-    if (lyricAvailability.value === 'unavailable' || songLyricStatus.value === 'empty')
-      return '这首歌暂无歌词'
-    if (lyricAvailability.value === 'loading') return '正在加载歌词'
-    return ''
-  })
-  const songHasWordTiming = computed(
-    () => lyricsSnapshot.value?.lines.some((line) => Boolean(line.words?.length)) ?? false,
-  )
   const settingsSongInfo = computed(() => ({
     track: currentTrack.value,
     duration: duration.value,
@@ -426,7 +503,6 @@
     '--background-saturation': settings.value.backgroundSaturation.toFixed(2),
     '--beat-brightness': settings.value.beatBrightness.toFixed(2),
   }))
-  let noticeTimer = 0
 
   function showNotice(message: string) {
     notice.value = message
@@ -439,10 +515,6 @@
   function clearNotice() {
     notice.value = ''
     window.clearTimeout(noticeTimer)
-  }
-
-  function setLyricAvailability(availability: LyricAvailability) {
-    lyricAvailability.value = availability
   }
 
   function showOfflineNotice() {
@@ -478,41 +550,6 @@
     if (store.removeQueuedTrack(id)) showNotice('已移出播放队列')
   }
 
-  function toggleLyrics() {
-    // 极简布局只显示歌词，不修改用户在完整布局中的显示偏好。
-    if (isMinimalPlayer.value) return
-    if (!lyricsLayoutVisible.value && !lyricsAvailable.value) return
-    triggerHaptic('selection')
-
-    if (isMobileSheet.value) {
-      if (!lyricsAvailable.value) {
-        lyricsEnabled.value = false
-        mobileView.value = 'cover'
-        return
-      }
-      if (!lyricsEnabled.value) lyricsEnabled.value = true
-      mobileView.value = mobileView.value === 'lyrics' ? 'cover' : 'lyrics'
-      return
-    }
-
-    lyricsEnabled.value = !lyricsEnabled.value
-  }
-
-  function showMobileLyrics() {
-    if (!lyricsAvailable.value) return
-    triggerHaptic('selection')
-    lyricsEnabled.value = true
-    mobileView.value = 'lyrics'
-  }
-
-  function handleLyricAvailability(availability: LyricAvailability) {
-    setLyricAvailability(availability)
-    if (availability === 'unavailable') mobileView.value = 'cover'
-    if (availability === 'unavailable') {
-      lyricsSnapshot.value = null
-    }
-  }
-
   async function openLyricsWindow() {
     if (!lyricsWindowSupported.value) {
       showNotice('手机和平板暂不支持歌词小窗')
@@ -536,29 +573,16 @@
     showNotice('请点击 Safari 分享按钮,选择「添加到主屏幕」')
   }
 
-  function handleLyricsSnapshot(snapshot: LyricsSnapshot) {
-    lyricsSnapshot.value = snapshot
-    setLyricsWindowSnapshot(snapshot)
-  }
-
   function openLyricShare(selection: LyricShareSelection) {
-    lyricSharePreviewOpen.value = false
-    mobileView.value = 'lyrics'
-    lyricShareSelection.value = {
-      track: { ...selection.track },
-      lines: selection.lines.map(({ time, text, translation }) => ({ time, text, translation })),
-      index: selection.index,
-    }
-    lyricShareOpen.value = true
-    lyricShareIndices.value = [selection.index]
+    selectMobileView('lyrics')
+    startLyricShare(selection)
     triggerHaptic('light')
   }
 
   async function beginLyricShare(closeMenu: () => void) {
     closeMenu()
     closePanelsAnimated()
-    lyricsEnabled.value = true
-    mobileView.value = 'lyrics'
+    revealLyrics()
     await nextTick()
     lyricsPanelRef.value?.startShare()
   }
@@ -566,19 +590,6 @@
   function shareSongFromMenu(closeMenu: () => void) {
     closeMenu()
     void shareCurrentTrack()
-  }
-
-  function toggleShareLine(index: number) {
-    if (!lyricShareOpen.value || !lyricShareSelection.value?.lines[index]?.text.trim()) return
-    if (lyricShareIndices.value.includes(index))
-      lyricShareIndices.value = lyricShareIndices.value.filter((value) => value !== index)
-    else if (lyricShareIndices.value.length < MAX_SHARED_LYRIC_LINES)
-      lyricShareIndices.value = [...lyricShareIndices.value, index]
-    else showNotice(`最多选择 ${MAX_SHARED_LYRIC_LINES} 句歌词`)
-  }
-
-  function releaseLyricShare() {
-    if (!lyricShareOpen.value) lyricShareSelection.value = null
   }
 
   onMounted(() => {
@@ -594,20 +605,6 @@
     window.removeEventListener('online', showOnlineNotice)
   })
 
-  watch(
-    currentTrackId,
-    () => {
-      lyricShareOpen.value = false
-      const nextTrackHasLyrics = hasTrackLyricsSource(currentTrack.value)
-      setLyricAvailability(nextTrackHasLyrics ? 'loading' : 'unavailable')
-      lyricsSnapshot.value = null
-      lyricsDebug.value = null
-      if (!nextTrackHasLyrics && isMobileSheet.value) {
-        mobileView.value = 'cover'
-      }
-    },
-    { flush: 'sync' },
-  )
   watch(preloadMessage, (message) => {
     if (message) showNotice(message)
   })
@@ -643,7 +640,7 @@
     <Transition name="artwork-bg-swap">
       <div
         v-if="backgroundImage !== 'none'"
-        :key="currentTrack?.id || 'empty-bg'"
+        :key="backgroundImage"
         ref="artworkBackgroundRef"
         class="artwork-background"
         :style="{ '--cover-image': backgroundImage, '--beat-level': '0' }"
@@ -706,12 +703,10 @@
         </Dropdown>
         <button
           class="nav-button settings-button"
-          :class="{ active: settingsOpen && settingsAvailable }"
-          :aria-label="
-            settingsAvailable ? (settingsOpen ? '关闭设置' : '打开设置') : '暂无歌曲,设置不可用'
-          "
-          :title="settingsAvailable ? '设置' : '暂无歌曲,设置不可用'"
-          :disabled="!settingsAvailable"
+          :class="{ active: settingsOpen && hasTracks }"
+          :aria-label="hasTracks ? (settingsOpen ? '关闭设置' : '打开设置') : '暂无歌曲,设置不可用'"
+          :title="hasTracks ? '设置' : '暂无歌曲,设置不可用'"
+          :disabled="!hasTracks"
           @click="toggleSettings"
         >
           <Settings :size="19" />
@@ -724,14 +719,14 @@
     <section
       class="now-playing-layout"
       :class="{
-        'lyrics-hidden': !lyricsLayoutVisible,
-        'cover-centered': isMobileSheet || (!lyricsLayoutVisible && !isShortLandscape),
+        'lyrics-hidden': !lyricsVisible,
+        'cover-centered': isMobileSheet || (!lyricsVisible && !isShortLandscape),
         loading: loading && !store.tracks.length,
         softened: panelsSoftened,
       }"
     >
       <div v-if="lyricsAvailable" class="mobile-view-tabs">
-        <button :class="{ active: mobileView === 'cover' }" @click="mobileView = 'cover'">
+        <button :class="{ active: mobileView === 'cover' }" @click="selectMobileView('cover')">
           正在播放
         </button>
         <button
@@ -794,6 +789,13 @@
                 (loading && !store.tracks.length ? '整理歌单与本地曲库' : '从曲库开始播放')
               }}
             </p>
+            <small v-if="currentAlbum" class="album-name" :title="currentAlbum">{{
+              currentAlbum
+            }}</small>
+            <button v-if="excerpt" class="excerpt-control" type="button" @click="clearExcerpt">
+              片段 {{ lyricShareTimeLabel(excerpt.start) }}–{{ lyricShareTimeLabel(excerpt.end) }} ·
+              切回整首
+            </button>
           </div>
         </Transition>
       </article>
@@ -807,7 +809,7 @@
           :sharing="lyricShareOpen"
           :share-preview="lyricShareOpen && lyricSharePreviewOpen"
           :selected-indices="lyricShareIndices"
-          :debug-enabled="debugEnabled"
+          :debug-enabled="lyricsDebugEnabled"
           :get-lyrics-playback-state="getLyricsPlaybackState"
           :subscribe-lyrics-playback="subscribeLyricsPlayback"
           @seek="seek"
@@ -815,7 +817,7 @@
           @snapshot="handleLyricsSnapshot"
           @share="openLyricShare"
           @share-toggle="toggleShareLine"
-          @share-cancel="lyricShareOpen = false"
+          @share-cancel="closeLyricShare"
           @debug="lyricsDebug = $event"
         >
           <template #share-tools>
@@ -830,8 +832,14 @@
                 :visible="lyricShareOpen"
                 :selection="lyricShareSelection"
                 :indices="lyricShareIndices"
+                :duration="duration"
+                @bookmark="
+                  (range, name) =>
+                    lyricShareSelection &&
+                    library.saveBookmark(lyricShareSelection.track, range, name)
+                "
                 @preview="lyricSharePreviewOpen = $event"
-                @close="lyricShareOpen = false"
+                @close="closeLyricShare"
               />
             </Transition>
           </template>
@@ -881,6 +889,7 @@
           v-if="isMinimalPlayer"
           :is-playing="isPlaying"
           :current-time="currentTime"
+          :mix="store.activeMix"
           :duration="duration"
           :disabled="!tracks.length"
           :on-toggle="toggleWithHaptic"
@@ -930,16 +939,16 @@
           <ListMusic :size="20" />
         </button>
         <button
-          :class="{ active: lyricsLayoutVisible }"
-          :aria-label="lyricsLayoutVisible ? '隐藏歌词' : '显示歌词'"
+          :class="{ active: lyricsVisible }"
+          :aria-label="lyricsVisible ? '隐藏歌词' : '显示歌词'"
           :title="
-            lyricsLayoutVisible
+            lyricsVisible
               ? '隐藏歌词'
               : lyricAvailability === 'unavailable'
                 ? '暂无歌词'
                 : '显示歌词'
           "
-          :disabled="lyricAvailability === 'unavailable' && !lyricsLayoutVisible"
+          :disabled="!lyricsAvailable && !lyricsVisible"
           @click="toggleLyrics"
         >
           <MessageSquareText :size="19" />
@@ -1031,6 +1040,9 @@
               </span>
             </strong>
             <small>{{ currentTrack.artist }}</small>
+            <small v-if="currentAlbum" class="album-name" :title="currentAlbum">{{
+              currentAlbum
+            }}</small>
           </div>
           <PlayerControls
             variant="mini"
@@ -1053,6 +1065,7 @@
         role="dialog"
         aria-modal="true"
         aria-label="播放器设置"
+        tabindex="-1"
       >
         <span
           ref="settingsHandleRef"
@@ -1074,6 +1087,7 @@
           </button>
         </header>
         <SettingsPanel
+          v-if="SettingsPanel"
           :play-mode-text="playModeText"
           :sleep-timer="settingsSleepTimer"
           :capabilities="settingsCapabilities"
@@ -1086,12 +1100,21 @@
           @beat-build-retry="retryBeatBuild"
           @cycle-play-mode="cyclePlayModeWithHaptic"
           @sleep-timer-input="handleSleepTimerInput"
-          @sleep-timer-change="handleSleepTimerChange"
+          @sleep-timer-change="changeSleepMinutes"
+          @sleep-boundary="setBoundary"
+          @play-bookmark="playBookmark"
+          @share-bookmark="shareBookmark"
           @toggle-fullscreen-mode="toggleFullscreenMode"
           @open-lyrics-window="openLyricsWindow"
           @install-pwa="installPwa"
           @show-ios-install-guide="showIosInstallGuide"
         />
+        <p v-else-if="settingsLoadFailed" role="alert">
+          设置未能加载，请联网后刷新页面。<button class="nav-button" @click="reloadPage">
+            刷新页面
+          </button>
+        </p>
+        <p v-else role="status">正在加载设置…</p>
       </aside>
     </Transition>
     <Transition name="debug-drawer">
@@ -1106,17 +1129,15 @@
         tabindex="-1"
       >
         <PlayerDebugPanel
+          v-model:active-tab="debugTab"
+          :analysis-mode="settings.beatAnalysisMode"
           :beat="beatDebug"
           :scheduler="beatSchedulerDebug"
-          :comparison="beatComparison"
-          :can-compare="canCompareBeats"
-          :comparison-export-sample-count="beatComparisonRecording?.sampleCount ?? 0"
-          :comparison-export-truncated="beatComparisonRecording?.truncated ?? false"
-          :comparison-exporting="beatComparisonExporting ?? false"
-          :comparison-export-error="beatComparisonExportError ?? null"
-          :flash-rate="settings.beatFlashRate"
           :build="beatBuildStatus"
           :preload="audioPreloadDebug"
+          :playback="playbackDebug"
+          :transition-status="transitionStatus"
+          :last-transition="lastTransition"
           :queue="store.queue"
           :current-track-id="currentTrackId"
           :playback-seconds="currentTime"
@@ -1130,10 +1151,6 @@
           :has-current-track="Boolean(currentTrack)"
           :runtime="runtimeDebug"
           @close="closeDebugPanel"
-          @comparison-visible="beatComparisonVisible = $event"
-          @compare-start="startBeatComparison"
-          @compare-stop="stopBeatComparison"
-          @compare-export="exportBeatComparison"
           @toggle-lyrics-window="openLyricsWindow"
         />
       </aside>
@@ -1142,3 +1159,19 @@
 </template>
 
 <style scoped lang="scss" src="../styles/player-view.scss"></style>
+<style scoped>
+  .excerpt-control {
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+    margin: 6px auto;
+    padding: 5px 9px;
+    border: 0;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.74rem;
+    cursor: pointer;
+  }
+</style>

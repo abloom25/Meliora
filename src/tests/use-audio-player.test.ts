@@ -54,6 +54,17 @@ function stubAudioPlay() {
   }
 }
 
+function setBuffered(audio: HTMLAudioElement, ...ranges: [number, number][]) {
+  Object.defineProperty(audio, 'buffered', {
+    configurable: true,
+    value: {
+      length: ranges.length,
+      start: (index: number) => ranges[index]![0],
+      end: (index: number) => ranges[index]![1],
+    } satisfies TimeRanges,
+  })
+}
+
 function mountPlayer(options: UseAudioPlayerOptions = {}) {
   const store = usePlayerStore()
   store.setTracks(tracks.map((track) => ({ ...track })))
@@ -74,6 +85,80 @@ function mountPlayer(options: UseAudioPlayerOptions = {}) {
 }
 
 describe('useAudioPlayer', () => {
+  it('reports an unseekable excerpt and discards ranges past the actual song', () => {
+    const showNotice = vi.fn()
+    const { player, store, wrapper } = mountPlayer({ showNotice })
+    try {
+      const audio = vi.mocked(useBeatAnalyser).mock.calls.at(-1)![0].getActiveAudio()
+      Object.defineProperty(audio, 'duration', { configurable: true, value: 12 })
+      player.openExcerpt(tracks[0]!, { start: 7, end: 15 }, false)
+      expect(player.excerpt.value).toEqual({ start: 7, end: 12 })
+      audio.currentTime = 0
+      audio.dispatchEvent(new Event('seeked'))
+      expect(player.excerpt.value).toBeNull()
+      expect(showNotice).toHaveBeenLastCalledWith(expect.stringContaining('无法跳到'))
+      player.openExcerpt(tracks[0]!, { start: 13, end: 15 }, false)
+      expect(player.excerpt.value).toBeNull()
+      expect(store.currentTime).toBe(0)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+  it('ends an excerpt on the same song and resumes from its endpoint', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    const { player, store, wrapper } = mountPlayer()
+    try {
+      const audio = vi.mocked(useBeatAnalyser).mock.calls.at(-1)![0].getActiveAudio()
+      Object.defineProperty(audio, 'duration', { configurable: true, value: 120 })
+      player.openExcerpt(tracks[0]!, { start: 0.25, end: 2.125 }, false)
+      expect(store.isPlaying).toBe(false)
+      expect(store.currentTime).toBe(0.25)
+      await player.play()
+      audio.currentTime = 2.2
+      audio.dispatchEvent(new Event('timeupdate'))
+      expect(store.currentTime).toBe(2.125)
+      expect(store.currentTrackId).toBe(tracks[0]!.id)
+      expect(store.isPlaying).toBe(false)
+      expect(player.excerpt.value).toBeNull()
+      await player.play()
+      expect(player.getPlaybackSeconds()).toBe(2.125)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['single', 'shuffle', 'loop'] as const)(
+    'finishes the queued album once in %s mode',
+    async (mode) => {
+      vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+      const { player, store, wrapper } = mountPlayer({
+        albumKey: (track) => (track.id === '3' ? 'other' : 'album'),
+      })
+      try {
+        store.settings.playMode = mode
+        store.settings.preloadNextTrack = false
+        store.settings.smoothTrackChange = false
+        store.selectTrack(tracks[0]!, tracks)
+        await player.play()
+        player.setBoundary('album')
+        const analyser = vi.mocked(useBeatAnalyser).mock.calls.at(-1)![0]
+        const audios = analyser.players
+        for (const audio of audios)
+          Object.defineProperty(audio, 'readyState', { configurable: true, value: 4 })
+        const first = analyser.getActiveAudio()
+        Object.defineProperty(first, 'ended', { configurable: true, value: true })
+        first.dispatchEvent(new Event('ended'))
+        for (const audio of audios) audio.dispatchEvent(new Event('canplay'))
+        await vi.waitFor(() => expect(store.currentTrackId).toBe('2'))
+        analyser.getActiveAudio().dispatchEvent(new Event('ended'))
+        expect(store.isPlaying).toBe(false)
+        expect(store.currentTrackId).toBe('2')
+        expect(store.settings.playMode).toBe(mode)
+      } finally {
+        wrapper.unmount()
+      }
+    },
+  )
   it('recovers a silent pending startup without discarding the buffer on the first attempt', async () => {
     vi.useFakeTimers()
     const play = vi
@@ -567,6 +652,32 @@ describe('useAudioPlayer', () => {
     }
   })
 
+  it('relative media controls read the live position and then the pending seek before metadata arrives', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'mediaSession')
+    const handlers = new Map<MediaSessionAction, MediaSessionActionHandler | null>()
+    Object.defineProperty(navigator, 'mediaSession', {
+      configurable: true,
+      value: {
+        setActionHandler: (action: MediaSessionAction, handler: MediaSessionActionHandler | null) =>
+          handlers.set(action, handler),
+      },
+    })
+    const { player, store, wrapper } = mountPlayer()
+    try {
+      const audio = vi.mocked(useBeatAnalyser).mock.calls.at(-1)![0].getActiveAudio()
+      audio.currentTime = 24
+      handlers.get('seekforward')!({ action: 'seekforward', seekOffset: 7 })
+      expect(store.currentTime).toBe(31)
+      handlers.get('seekbackward')!({ action: 'seekbackward', seekOffset: 3 })
+      expect(player.getPlaybackSeconds()).toBe(28)
+      expect(player.getLyricsPlaybackState()).toMatchObject({ timeSeconds: 28, seeking: true })
+    } finally {
+      wrapper.unmount()
+      if (descriptor) Object.defineProperty(navigator, 'mediaSession', descriptor)
+      else Reflect.deleteProperty(navigator, 'mediaSession')
+    }
+  })
+
   it('exposes the real lyric clock and notifies media state changes without treating stalled as waiting', async () => {
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
@@ -720,41 +831,66 @@ describe('useAudioPlayer', () => {
     expect(player.getLyricsPlaybackState().playing).toBe(false)
   })
 
-  it('enables faster real-output diagnostics only on the visible comparison tab', () => {
-    const debugEnabled = ref(false)
-    const beatComparisonEnabled = ref(false)
-    const { wrapper, store } = mountPlayer({ debugEnabled, beatComparisonEnabled })
+  it('switches channel, preload and beat sampling with the visible debug tab', () => {
+    const tab = ref<'beat' | 'playback' | 'preload' | 'runtime'>('beat')
+    const { wrapper, player } = mountPlayer({ debugEnabled: ref(true), debugTab: tab })
     try {
       const options = vi.mocked(useBeatAnalyser).mock.calls.at(-1)![0]
-      beatComparisonEnabled.value = true
+      expect(options.debugEnabled?.value).toBe(true)
+      expect(player.playbackDebug.value).toBeNull()
+      tab.value = 'playback'
+      expect(player.playbackDebug.value).not.toBeNull()
+      expect(player.audioPreloadDebug.value).toHaveLength(0)
       expect(options.debugEnabled?.value).toBe(false)
-      expect(options.debugSampleIntervalMs?.value).toBe(100)
-      debugEnabled.value = true
-      expect(options.debugSampleIntervalMs?.value).toBeCloseTo(1000 / 30)
-      expect(store.settings.beatAnalysisMode).toBe('basic')
-      beatComparisonEnabled.value = false
-      expect(options.debugSampleIntervalMs?.value).toBe(100)
-      debugEnabled.value = false
-      expect(options.debugEnabled?.value).toBe(false)
+      tab.value = 'preload'
+      expect(player.playbackDebug.value).toBeNull()
+      expect(player.audioPreloadDebug.value).toHaveLength(2)
+      expect(options.schedulerDebugEnabled?.value).toBe(true)
+      tab.value = 'runtime'
+      expect(options.schedulerDebugEnabled?.value).toBe(false)
+      expect(player.audioPreloadDebug.value).toHaveLength(0)
     } finally {
       wrapper.unmount()
     }
   })
 
-  it('keeps diagnostics and comparison disabled in production even when callers request them', async () => {
+  it('reads the active channel and mix only while diagnostics are open', async () => {
+    const enabled = ref(false)
+    const { wrapper, player, store } = mountPlayer({ debugEnabled: enabled })
+    try {
+      store.selectTrack(tracks[0]!, tracks)
+      store.settings.preloadNextTrack = false
+      store.activeMix = {
+        outgoing: 'A',
+        incoming: 'B',
+        outgoingGain: 0.6,
+        incomingGain: 0.8,
+        outgoingPosition: 0.95,
+      }
+      expect(player.playbackDebug.value).toBeNull()
+      enabled.value = true
+      expect(player.playbackDebug.value).toMatchObject({
+        title: tracks[0]!.title,
+        transitionMode: 'off',
+        mix: { incomingGain: 0.8 },
+        cue: null,
+      })
+      enabled.value = false
+      expect(player.playbackDebug.value).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps diagnostic sampling disabled in production even when callers request them', async () => {
     vi.stubEnv('DEV', false)
     const { wrapper, player } = mountPlayer({
       debugEnabled: ref(true),
-      beatComparisonEnabled: ref(true),
     })
     try {
       const options = vi.mocked(useBeatAnalyser).mock.calls.at(-1)![0]
       expect(options.debugEnabled?.value).toBe(false)
-      expect(options.debugSampleIntervalMs?.value).toBe(100)
-      expect(player.canCompareBeats.value).toBe(false)
-      await player.startBeatComparison()
-      expect(player.beatComparison.value.phase).toBe('idle')
-      expect(player.beatComparisonRecording.value.sampleCount).toBe(0)
+      expect(player.playbackDebug.value).toBeNull()
     } finally {
       wrapper.unmount()
     }
@@ -1099,13 +1235,30 @@ describe('useAudioPlayer', () => {
       const analysis = vi.mocked(useBeatAnalyser).mock.calls.at(-1)![0]
       const outgoing = analysis.getActiveAudio()
       const incoming = analysis.players.find((audio) => audio.src.endsWith('/2.mp3'))!
+      setBuffered(incoming, [0, 5])
+      Object.defineProperty(incoming, 'paused', { configurable: true, value: true })
       incoming.dispatchEvent(new Event('canplay'))
       outgoing.currentTime = 28.3
       outgoing.dispatchEvent(new Event('timeupdate'))
+      expect(store.currentTrackId).toBe('1')
+      expect(incoming.currentTime).toBeCloseTo(0.3)
       player.seek(10)
       await vi.advanceTimersByTimeAsync(400)
       expect(store.currentTrackId).toBe('1')
       outgoing.currentTime = 28.66
+      for (const ranges of [
+        [
+          [0, 0.2],
+          [0.4, 20],
+        ],
+        [[0, 3.15]],
+      ] as [number, number][][]) {
+        setBuffered(incoming, ...ranges)
+        outgoing.dispatchEvent(new Event('timeupdate'))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(store.currentTrackId).toBe('1')
+      }
+      setBuffered(incoming, [0.25, 3.4])
       outgoing.dispatchEvent(new Event('timeupdate'))
       await vi.advanceTimersByTimeAsync(0)
       expect(store.currentTrackId).toBe('2')
@@ -1114,7 +1267,11 @@ describe('useAudioPlayer', () => {
       await vi.advanceTimersByTimeAsync(600)
       expect(incoming.volume).toBeGreaterThan(0)
       expect(outgoing.volume).toBeGreaterThan(0)
+      expect(store.activeMix).toMatchObject({ outgoing: 'One', incoming: 'Two' })
+      expect(store.activeMix!.outgoingGain * store.settings.volume).toBeCloseTo(outgoing.volume)
+      expect(store.activeMix!.incomingGain * store.settings.volume).toBeCloseTo(incoming.volume)
       player.seek(5)
+      expect(store.activeMix).toBeNull()
       expect(outgoing.volume).toBe(0)
       expect(incoming.volume).toBeCloseTo(store.settings.volume)
     } finally {
@@ -1123,6 +1280,142 @@ describe('useAudioPlayer', () => {
       vi.useRealTimers()
     }
   })
+
+  it.each([false, true])(
+    'reschedules an earlier cue without waiting for the old alarm (album=%s)',
+    async (album) => {
+      vi.useFakeTimers()
+      const restore = stubAudioPlay()
+      vi.spyOn(HTMLMediaElement.prototype, 'paused', 'get').mockReturnValue(false)
+      vi.spyOn(HTMLMediaElement.prototype, 'duration', 'get').mockReturnValue(30)
+      vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockReturnValue(4)
+      const { wrapper, store, player } = mountPlayer({ isAlbumSuccessor: () => album })
+      try {
+        store.settings.autoTransitionMode = 'smart-mix'
+        store.selectTrack(tracks[0]!, tracks)
+        await player.play()
+        await vi.advanceTimersByTimeAsync(1)
+        const analysis = vi.mocked(useBeatAnalyser).mock.calls.at(-1)![0]
+        const outgoing = analysis.getActiveAudio()
+        const incoming = analysis.players.find((audio) => audio.src.endsWith('/2.mp3'))!
+        setBuffered(incoming, [0, 5])
+        incoming.dispatchEvent(new Event('canplay'))
+        const play = vi.mocked(HTMLAudioElement.prototype.play).mockClear()
+        // Both original cues are 350 ms away. A revised duration moves them 200 ms earlier.
+        const position = album ? 29.65 : 28.3
+        outgoing.currentTime = position
+        outgoing.dispatchEvent(new Event('timeupdate'))
+        Object.defineProperty(outgoing, 'duration', { configurable: true, value: 29.8 })
+        outgoing.dispatchEvent(new Event('timeupdate'))
+        outgoing.currentTime = position + 0.15
+        await vi.advanceTimersByTimeAsync(160)
+        expect(store.currentTrackId).toBe('2')
+        expect(incoming.currentTime).toBeCloseTo(album ? 0 : 0.3)
+        await vi.advanceTimersByTimeAsync(250)
+        expect(play.mock.contexts).toEqual([incoming])
+      } finally {
+        wrapper.unmount()
+        restore()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each(['standard', 'smart-mix'] as const)(
+    'keeps an album seam intact in %s mode',
+    async (mode) => {
+      vi.useFakeTimers()
+      const restore = stubAudioPlay()
+      vi.spyOn(HTMLMediaElement.prototype, 'paused', 'get').mockReturnValue(false)
+      vi.spyOn(HTMLMediaElement.prototype, 'duration', 'get').mockReturnValue(30)
+      vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockReturnValue(4)
+      const { wrapper, store, player } = mountPlayer({
+        isAlbumSuccessor: (from, to) => from.id === '1' && to.id === '2',
+      })
+      try {
+        store.settings.autoTransitionMode = mode
+        store.settings.playMode = 'sequence'
+        store.settings.smoothTrackChange = true
+        store.selectTrack(tracks[0]!, tracks)
+        await player.play()
+        await vi.advanceTimersByTimeAsync(1)
+        const analysis = vi.mocked(useBeatAnalyser).mock.calls.at(-1)![0]
+        const outgoing = analysis.getActiveAudio()
+        const incoming = analysis.players.find((audio) => audio.src.endsWith('/2.mp3'))!
+        setBuffered(incoming, [0, 4])
+        incoming.dispatchEvent(new Event('canplay'))
+        for (const position of [28.8, 29.6]) {
+          outgoing.currentTime = position
+          outgoing.dispatchEvent(new Event('timeupdate'))
+          await vi.advanceTimersByTimeAsync(0)
+          expect(store.currentTrackId).toBe('1')
+        }
+        player.seek(4)
+        await vi.advanceTimersByTimeAsync(500)
+        expect(store.currentTrackId).toBe('1')
+        const trackIdsAtStart: Array<typeof store.currentTrackId> = []
+        vi.spyOn(incoming, 'play').mockImplementation(async () => {
+          trackIdsAtStart.push(store.currentTrackId)
+        })
+        outgoing.currentTime = 29.65
+        outgoing.dispatchEvent(new Event('timeupdate'))
+        // The wall-clock alarm fires while the media clock still has 15 ms to play.
+        outgoing.currentTime = 29.985
+        await vi.advanceTimersByTimeAsync(346)
+        expect(store.currentTrackId).toBe('1')
+        outgoing.currentTime = 29.996
+        await vi.advanceTimersByTimeAsync(15)
+        expect(trackIdsAtStart).toEqual(['1'])
+        expect(store.currentTrackId).toBe('2')
+        expect(incoming.currentTime).toBe(0)
+        expect(incoming.volume).toBeCloseTo(store.settings.volume)
+      } finally {
+        wrapper.unmount()
+        restore()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each([false, true])(
+    'plays out the current track when the entry is missing (album=%s)',
+    async (album) => {
+      vi.useFakeTimers()
+      const restore = stubAudioPlay()
+      vi.spyOn(HTMLMediaElement.prototype, 'paused', 'get').mockReturnValue(false)
+      vi.spyOn(HTMLMediaElement.prototype, 'duration', 'get').mockReturnValue(30)
+      vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockReturnValue(4)
+      const { wrapper, store, player } = mountPlayer({ isAlbumSuccessor: () => album })
+      try {
+        store.settings.autoTransitionMode = 'standard'
+        store.settings.playMode = 'sequence'
+        store.settings.smoothTrackChange = true
+        store.selectTrack(tracks[0]!, tracks)
+        await player.play()
+        await vi.advanceTimersByTimeAsync(1)
+        const analysis = vi.mocked(useBeatAnalyser).mock.calls.at(-1)![0]
+        const outgoing = analysis.getActiveAudio()
+        const incoming = analysis.players.find((audio) => audio.src.endsWith('/2.mp3'))!
+        setBuffered(incoming, [0.05, 30])
+        incoming.dispatchEvent(new Event('canplay'))
+        outgoing.currentTime = 29.996
+        outgoing.dispatchEvent(new Event('timeupdate'))
+        await vi.advanceTimersByTimeAsync(10)
+        expect(store.currentTrackId).toBe('1')
+        expect(outgoing.volume).toBeCloseTo(store.settings.volume)
+        expect(HTMLAudioElement.prototype.play).toHaveBeenCalledTimes(1)
+        Object.defineProperty(outgoing, 'ended', { value: true, configurable: true })
+        outgoing.dispatchEvent(new Event('ended'))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(store.currentTrackId).toBe('2')
+        expect(analysis.getActiveAudio()).toBe(incoming)
+      } finally {
+        wrapper.unmount()
+        restore()
+        vi.useRealTimers()
+      }
+    },
+  )
 
   it('does not auto-crossfade near track end in iOS background-safe mode', async () => {
     mockedShouldUseIOSBackgroundSafeAudio.mockReturnValue(true)

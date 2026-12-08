@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, nextTick, ref, type WatchSource } from 'vue'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { useAudioPreloadDebug } from '../platform/web/useAudioPreloadDebug'
 import type { AudioChannel } from '../core/audio/backend'
@@ -7,7 +7,7 @@ import type { Track } from '../core/types'
 
 enableAutoUnmount(afterEach)
 
-function fixture() {
+function fixture(watchSources: WatchSource[] = []) {
   const track: Track = {
     id: 'next',
     title: 'Next song',
@@ -60,7 +60,12 @@ function fixture() {
   const wrapper = mount(
     defineComponent({
       setup() {
-        debug = useAudioPreloadDebug({ enabled, getSlots, getElements: () => [slot.audio] })
+        debug = useAudioPreloadDebug({
+          enabled,
+          getSlots,
+          getElements: () => [slot.audio],
+          watchSources,
+        })
         return () => h('div')
       },
     }),
@@ -76,6 +81,25 @@ describe('useAudioPreloadDebug', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('subscribes to player state on open and releases it on close or unmount', async () => {
+    const value = ref(0)
+    const sample = vi.fn(() => value.value)
+    const { enabled, wrapper } = fixture([sample])
+    expect(sample).not.toHaveBeenCalled()
+    enabled.value = true
+    expect(sample).toHaveBeenCalledOnce()
+    enabled.value = false
+    value.value++
+    await nextTick()
+    expect(sample).toHaveBeenCalledOnce()
+    enabled.value = true
+    expect(sample).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+    value.value++
+    await nextTick()
+    expect(sample).toHaveBeenCalledTimes(2)
   })
 
   it('observes actual media ranges only while enabled, without controlling playback or exposing URLs', () => {

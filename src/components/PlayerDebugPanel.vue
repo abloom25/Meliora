@@ -1,9 +1,7 @@
 <script setup lang="ts">
   import SegmentedControl from './SegmentedControl.vue'
   import { ChevronLeft, ChevronRight, LocateFixed, Pause, Play, X } from '@lucide/vue'
-  import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-  import type { BeatComparisonSnapshot } from '../core/analysis/beat-comparison'
-  import BeatComparisonSection from './BeatComparisonSection.vue'
+  import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
   import {
     BEAT_DEBUG_HISTORY_MS,
     type BeatDebugSample,
@@ -17,29 +15,26 @@
     type BeatBuildStatus,
     type BeatTimeRange,
   } from '../core/analysis/beat-timeline'
-  import type { AudioPreloadDebug } from '../core/analysis/player-debug'
+  import type { AudioPreloadDebug, DebugTab, PlaybackDebug } from '../core/analysis/player-debug'
   import type {
     LyricsDebugSnapshot,
     LyricsWindowDebugSnapshot,
   } from '../core/diagnostics/lyrics-debug'
   import type { RuntimeDebugSnapshot } from '../core/diagnostics/runtime-debug'
   import { formatTrackDisplayTitle } from '../core/library/tracks'
-  import type { Track } from '../core/types'
+  import type { BeatAnalysisMode, Track } from '../core/types'
   import LyricsDebugSection from './LyricsDebugSection.vue'
   import RuntimeDebugSection from './RuntimeDebugSection.vue'
 
   const props = defineProps<{
+    analysisMode?: BeatAnalysisMode
     beat: BeatDebugSnapshot | null
     scheduler: BeatSchedulerDebug | null
-    comparison?: BeatComparisonSnapshot | null
-    canCompare?: boolean
-    comparisonExportSampleCount?: number
-    comparisonExportTruncated?: boolean
-    comparisonExporting?: boolean
-    comparisonExportError?: string | null
-    flashRate?: number
     build: BeatBuildStatus
     preload: readonly AudioPreloadDebug[]
+    playback?: PlaybackDebug | null
+    transitionStatus?: string
+    lastTransition?: string
     queue: readonly Track[]
     currentTrackId: string | null
     playbackSeconds: number
@@ -56,20 +51,15 @@
   const emit = defineEmits<{
     close: []
     'toggle-lyrics-window': []
-    'comparison-visible': [visible: boolean]
-    'compare-start': []
-    'compare-stop': []
-    'compare-export': []
   }>()
   const tabs = [
     { id: 'beat', label: '节拍' },
-    { id: 'comparison', label: '对比' },
+    { id: 'playback', label: '播放' },
     { id: 'preload', label: '预加载' },
     { id: 'lyrics', label: '歌词' },
     { id: 'runtime', label: '运行' },
   ] as const
-  type DebugTab = (typeof tabs)[number]['id']
-  const activeTab = ref<DebugTab>('beat')
+  const activeTab = defineModel<DebugTab>('activeTab', { default: 'beat' })
   const slideOffset = ref('36px')
   function selectTab(index: number): void {
     const tab = tabs[index]
@@ -78,11 +68,6 @@
       index > tabs.findIndex((item) => item.id === activeTab.value) ? '36px' : '-36px'
     activeTab.value = tab.id
   }
-  watch(activeTab, (tab) => emit('comparison-visible', tab === 'comparison'), {
-    flush: 'sync',
-    immediate: true,
-  })
-  onBeforeUnmount(() => emit('comparison-visible', false))
   const tabId = useId()
   async function onTabKeydown(event: KeyboardEvent, index: number): Promise<void> {
     let nextIndex: number
@@ -131,6 +116,31 @@
     protected: '保留中 · 淡出或回退',
   }
   const readyLabels = ['尚无数据', '已有元数据', '已有当前帧', '可继续播放', '数据充足']
+  const playbackLabels: Record<PlaybackDebug['phase'], string> = {
+    idle: '等待选曲',
+    following: '跟随其他标签页',
+    retrying: '正在恢复播放',
+    seeking: '正在定位',
+    waiting: '等待音频缓冲',
+    starting: '正在启动',
+    playing: '播放中',
+    paused: '已暂停',
+    ended: '已结束',
+    failed: '音源出错',
+  }
+  const transitionLabels = {
+    album: '专辑无缝',
+    'smart-mix': '智能混音',
+    standard: '标准切换',
+    off: '预加载已关闭',
+    single: '单曲循环',
+    compatible: '设备兼容模式',
+  }
+  const pressureLabels = {
+    normal: '正常',
+    constrained: '已降低后台任务开销',
+    buffering: '优先缓冲音频',
+  }
   const networkLabels = ['未初始化', '网络空闲', '正在读取', '无可用来源']
   function finite(value: number | undefined | null): number {
     return typeof value === 'number' && Number.isFinite(value) ? value : 0
@@ -206,7 +216,7 @@
       : null
   })
   const modeLabel = computed(() => {
-    const mode = props.beat?.mode ?? props.scheduler?.mode
+    const mode = props.beat?.mode ?? props.scheduler?.mode ?? props.analysisMode
     return mode === 'basic'
       ? '基础模式'
       : mode === 'beat-this-small'
@@ -833,20 +843,105 @@
             </nav>
           </section>
         </template>
-        <BeatComparisonSection
-          v-else-if="activeTab === 'comparison'"
-          :snapshot="comparison ?? null"
-          :can-start="canCompare ?? false"
-          :playback-seconds="playbackSeconds"
-          :flash-rate="flashRate ?? 1"
-          :export-sample-count="comparisonExportSampleCount ?? 0"
-          :export-truncated="comparisonExportTruncated ?? false"
-          :exporting="comparisonExporting ?? false"
-          :export-error="comparisonExportError ?? null"
-          @start="emit('compare-start')"
-          @stop="emit('compare-stop')"
-          @export="emit('compare-export')"
-        />
+        <template v-else-if="activeTab === 'playback'">
+          <section class="debug-section" aria-label="播放状态">
+            <div class="debug-heading">
+              <h3>播放状态</h3>
+              <span v-if="playback">{{ playbackLabels[playback.phase] }}</span>
+            </div>
+            <dl v-if="playback" class="debug-details">
+              <div>
+                <dt>当前曲目</dt>
+                <dd>{{ playback.title ?? '—' }}</dd>
+              </div>
+              <div>
+                <dt>位置 / 时长</dt>
+                <dd>{{ time(playbackSeconds) }} / {{ time(durationSeconds) }}</dd>
+              </div>
+              <div>
+                <dt>本地通道</dt>
+                <dd>
+                  {{ playback.channelId }} · {{ playback.pcm ? 'PCM 音频时钟' : '媒体元素'
+                  }}<template v-if="playback.sampleRate"> · {{ playback.sampleRate }} Hz</template>
+                </dd>
+              </div>
+              <div>
+                <dt>媒体缓冲余量</dt>
+                <dd>
+                  {{
+                    playback.bufferedAhead === null
+                      ? '尚无可读区间'
+                      : fixed(playback.bufferedAhead, 1) + ' 秒'
+                  }}
+                  · {{ readyLabels[playback.readyState] }}
+                </dd>
+              </div>
+              <div>
+                <dt>播放速度</dt>
+                <dd>{{ fixed(playback.rate, 2) }}×</dd>
+              </div>
+              <div>
+                <dt>自适应性能</dt>
+                <dd>{{ playback.pressure ? pressureLabels[playback.pressure] : '已关闭' }}</dd>
+              </div>
+            </dl>
+            <p v-else class="debug-note">等待播放通道状态。</p>
+          </section>
+          <section class="debug-section" aria-label="切歌与混音">
+            <div class="debug-heading">
+              <h3>切歌与混音</h3>
+              <span v-if="playback">{{
+                transitionLabels[
+                  playback.mix || playback.cue ? 'smart-mix' : playback.transitionMode
+                ]
+              }}</span>
+            </div>
+            <dl class="debug-details">
+              <div v-if="playback?.nextTitle">
+                <dt>下一首预加载</dt>
+                <dd>{{ playback.nextTitle }}</dd>
+              </div>
+              <div v-if="playback?.lead != null">
+                <dt>预计准备窗口</dt>
+                <dd>{{ fixed(playback.lead, 1) }} 秒</dd>
+              </div>
+              <div>
+                <dt>当前衔接</dt>
+                <dd>{{ playback?.mix ? '混音进行中' : transitionStatus || '暂无衔接任务' }}</dd>
+              </div>
+              <template v-if="playback?.cue">
+                <div>
+                  <dt>淡出曲切点</dt>
+                  <dd>{{ fixed(playback.cue.startAt, 2) }} 秒</dd>
+                </div>
+                <div>
+                  <dt>淡入曲起点 / 重叠时长</dt>
+                  <dd>
+                    {{ fixed(playback.cue.offset, 2) }} 秒 / {{ fixed(playback.cue.seconds, 2) }} 秒
+                  </dd>
+                </div>
+              </template>
+              <template v-if="playback?.mix">
+                <div>
+                  <dt>淡出增益</dt>
+                  <dd>
+                    {{ playback.mix.outgoing }} · {{ fixed(100 * playback.mix.outgoingGain, 0) }}%
+                  </dd>
+                </div>
+                <div>
+                  <dt>淡入增益</dt>
+                  <dd>
+                    {{ playback.mix.incoming }} · {{ fixed(100 * playback.mix.incomingGain, 0) }}%
+                  </dd>
+                </div>
+              </template>
+              <div v-if="lastTransition">
+                <dt>上次衔接</dt>
+                <dd>{{ diagnosticText(lastTransition) }}</dd>
+              </div>
+            </dl>
+          </section>
+        </template>
         <LyricsDebugSection
           v-else-if="activeTab === 'lyrics'"
           :lyrics="lyrics ?? null"

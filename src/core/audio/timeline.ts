@@ -3,6 +3,14 @@
 
 import { CROSSFADE_DURATION_MS } from './fade'
 
+/** Sampled playback position and whether the underlying clock is advancing. */
+export interface PlaybackClockState {
+  timeSeconds: number
+  playing: boolean
+  playbackRate: number
+  seeking: boolean
+}
+
 /** 按下「上一首」时,播放位置超过这么久就理解成"重播本曲"而不是"回上一首" */
 export const RESTART_INSTEAD_OF_PREVIOUS_SECONDS = 5
 

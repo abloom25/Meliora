@@ -241,7 +241,7 @@ export function usePreloadPool(options: PreloadPoolOptions) {
 
   function markTrackFailed(id: string) {
     failureLog.mark(id)
-    const source = store.tracks.find((track) => track.id === id)?.audioUrl
+    const source = store.trackById(id)?.audioUrl
     if (source !== undefined) failedSources.set(id, source)
     refreshTargets()
   }
@@ -258,10 +258,7 @@ export function usePreloadPool(options: PreloadPoolOptions) {
       return false
     }
     const failedSource = failedSources.get(id)
-    if (
-      failedSource !== undefined &&
-      store.tracks.find((track) => track.id === id)?.audioUrl !== failedSource
-    ) {
+    if (failedSource !== undefined && store.trackById(id)?.audioUrl !== failedSource) {
       failureLog.clear(id)
       failedSources.delete(id)
       return false
@@ -299,29 +296,43 @@ export function usePreloadPool(options: PreloadPoolOptions) {
     })
   }
 
-  /** Transfer ownership when audio handles rotate. Release incoming after foreground watchers attach. */
-  function transferLyricsForPromotion(slot: PreloadSlot, reverseSlot: PreloadSlot): () => void {
-    suspendedLyrics.delete(slot)
-    suspendedLyrics.delete(reverseSlot)
-    const incoming = lyricPreloads.get(slot)
-    lyricPreloads.delete(slot)
-    if (incoming) lyricHandoffs.add(incoming)
-    cancelSlotLyrics(reverseSlot)
-    if (
-      !isPoolUnmounted.value &&
-      settings.value.preloadNextTrack &&
-      reverseSlot.track &&
-      options.resourcePressure?.value !== 'buffering'
-    )
-      startSlotLyrics(reverseSlot, reverseSlot.track)
-    return () => {
-      if (!incoming) return
-      lyricHandoffs.delete(incoming)
-      incoming.abort()
-    }
+  function swapDirections() {
+    const { previous, next } = preloadSlots
+    previous.direction = 'next'
+    next.direction = 'previous'
+    preloadSlots.next = previous
+    preloadSlots.previous = next
   }
 
-  function clearSlot(slot: PreloadSlot, publish = true) {
+  function promoteSlot(slot: PreloadSlot, oldTrack: Track | null) {
+    const outgoing = backend.active()
+    const incoming = slot.channel
+    const lyrics = lyricPreloads.get(slot)
+    lyricPreloads.delete(slot)
+    suspendedLyrics.delete(slot)
+    if (lyrics) lyricHandoffs.add(lyrics)
+    slot.cleanup?.()
+    backend.setActive(incoming)
+    slot.channel = outgoing
+    slot.track = oldTrack
+    slot.ready = oldTrack ? Promise.resolve(true) : null
+    // Keep the other slot intact: its buffered source, listeners and pending downloads travel together.
+    swapDirections()
+    if (
+      settings.value.preloadNextTrack &&
+      oldTrack &&
+      options.resourcePressure?.value !== 'buffering'
+    )
+      startSlotLyrics(slot, oldTrack)
+    const releaseIncomingLyrics = () => {
+      if (!lyrics) return
+      lyricHandoffs.delete(lyrics)
+      lyrics.abort()
+    }
+    return { outgoing, incoming, releaseIncomingLyrics }
+  }
+
+  function detachSlot(slot: PreloadSlot) {
     suspendedLyrics.delete(slot)
     cancelSlotLyrics(slot)
     if (slot.cleanup) {
@@ -330,6 +341,10 @@ export function usePreloadPool(options: PreloadPoolOptions) {
     }
     slot.track = null
     slot.ready = null
+  }
+
+  function clearSlot(slot: PreloadSlot, publish = true) {
+    detachSlot(slot)
     // 已移出队列的缓存立即作废，但退休通道在切歌完成前仍需保留音频供回退。
     if (!options.isChannelProtected?.(slot.channel)) slot.channel.release()
     if (publish) refreshTargets()
@@ -347,6 +362,31 @@ export function usePreloadPool(options: PreloadPoolOptions) {
     clearSlot(preloadSlots.previous, false)
     clearSlot(preloadSlots.next, false)
     refreshTargets()
+  }
+
+  function pruneRemovedTracks() {
+    for (const slot of Object.values(preloadSlots)) {
+      const track = slot.track
+      if (
+        track &&
+        !store.queue.some((item) => item.id === track.id && item.audioUrl === track.audioUrl)
+      )
+        clearSlot(slot, false)
+    }
+    refreshTargets()
+  }
+
+  function reconcileSpare(direction: PreloadDirection) {
+    const slot = preloadSlots[direction]
+    if (!slot.track) return
+    // Direction can change in a two-song loop or an edited queue.
+    const neighbors = [predictNextTrack(), predictPreviousTrack()]
+    if (
+      !neighbors.some(
+        (track) => track && track.id === slot.track?.id && track.audioUrl === slot.track.audioUrl,
+      )
+    )
+      detachSlot(slot)
   }
 
   /**
@@ -379,20 +419,24 @@ export function usePreloadPool(options: PreloadPoolOptions) {
   function loadSlot(direction: PreloadDirection, track: Track): Promise<boolean> {
     // 卸载后不再发起新的预加载，避免定时器或事件监听器泄漏。
     if (isPoolUnmounted.value) return Promise.resolve(false)
-    const slot = preloadSlots[direction]
+    let slot = preloadSlots[direction]
     if (options.isChannelProtected?.(slot.channel)) return Promise.resolve(false)
+    const existing = findSlotByTrack(track)
+    if (existing && existing !== slot) {
+      if (options.isChannelProtected?.(existing.channel)) return Promise.resolve(false)
+      swapDirections()
+      slot = existing
+      refreshTargets()
+    }
     if (slot.track?.id === track.id && slot.track.audioUrl === track.audioUrl && slot.ready) {
+      // A retired song can keep its buffered source. Cue it while idle for a return trip.
+      if (slot.channel.pendingSeekTime() === null && slot.channel.currentTime() > 0.01)
+        slot.channel.seek(0)
       if (suspendedLyrics.delete(slot)) startSlotLyrics(slot, track)
       return slot.ready
     }
 
-    const duplicateSlot = findSlotByTrack(track)
-    if (duplicateSlot && duplicateSlot !== slot) {
-      if (options.isChannelProtected?.(duplicateSlot.channel)) return Promise.resolve(false)
-      clearSlot(duplicateSlot)
-    }
-
-    clearSlot(slot)
+    detachSlot(slot)
     slot.track = track
     slot.channel.setGain(0)
     const channel = slot.channel
@@ -456,6 +500,8 @@ export function usePreloadPool(options: PreloadPoolOptions) {
     const nextTrack = predictNextTrack()
     const sameNeighbor =
       previousTrack?.id === nextTrack?.id && previousTrack?.audioUrl === nextTrack?.audioUrl
+    if (previousTrack && !sameNeighbor && findSlotByTrack(previousTrack) === preloadSlots.next)
+      swapDirections()
     if (nextTrack && nextTrack.id !== store.currentTrack?.id && canWarm(nextTrack)) {
       void loadSlot('next', nextTrack)
       preloadSlots.next.channel.setPreload('auto')
@@ -571,9 +617,12 @@ export function usePreloadPool(options: PreloadPoolOptions) {
     predictNextTrack,
     predictPreviousTrack,
     clearPreloads,
+    pruneRemovedTracks,
+    reconcileSpare,
     resetSlotChannels,
     clearSlot,
-    transferLyricsForPromotion,
+    detachSlot,
+    promoteSlot,
     clearPreloadMessage,
     findSlotByTrack,
     slotCanStart,

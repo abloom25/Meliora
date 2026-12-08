@@ -89,8 +89,8 @@
     position: absolute;
     pointer-events: none;
     border-radius: 9px;
-    background: rgba(var(--accent-rgb), 0.2);
-    box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.26);
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
   }
   .segmented-control :slotted(button) {
     position: relative;

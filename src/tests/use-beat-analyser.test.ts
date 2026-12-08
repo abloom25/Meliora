@@ -14,7 +14,6 @@ import type {
 
 vi.mock('../platform/web/beat-preanalysis', () => ({
   buildBeatTimeline: vi.fn(),
-  protectBeatAudioSource: vi.fn(),
   persistKnownBeatCheckpoint: vi.fn(),
 }))
 vi.mock('../platform/web/useBeatThisModels', async () => {
@@ -430,7 +429,6 @@ describe('useBeatAnalyser completed timeline playback', () => {
       adjacent?: Ref<readonly BeatPreloadTarget[]>
       preloadEnabled?: Ref<boolean>
       debugEnabled?: Ref<boolean>
-      debugSampleIntervalMs?: Ref<number>
       mode?: Ref<BeatAnalysisMode>
       onBeat?: (level: number, sustain: number) => void
       visualIntervalMs?: Ref<number>
@@ -466,7 +464,6 @@ describe('useBeatAnalyser completed timeline playback', () => {
         source,
         enabled,
         debugEnabled: options.debugEnabled,
-        debugSampleIntervalMs: options.debugSampleIntervalMs,
         mode: options.mode,
         onBeat: options.onBeat,
         visualIntervalMs: options.visualIntervalMs,
@@ -835,34 +832,6 @@ describe('useBeatAnalyser completed timeline playback', () => {
       lastWriteAtMs: 120,
       handoffPending: false,
     })
-  })
-
-  it('raises comparison sampling cadence without an extra render loop and restores normal cadence', async () => {
-    const debugSampleIntervalMs = ref(1000 / 30)
-    const onBeat = vi.fn()
-    const h = await mountBeatHarness({
-      debugEnabled: ref(true),
-      debugSampleIntervalMs,
-      onBeat,
-    })
-    await finishBuild()
-    h.activeAudio.currentTime = 1.1
-    const framesBefore = rafCallbacks.length
-    const timersBefore = vi.getTimerCount()
-    runFrames(30, 34)
-    const snapshot = h.analyser.debugSnapshot.value!
-    expect(snapshot.history.length).toBeGreaterThanOrEqual(30)
-    expect(onBeat).toHaveBeenLastCalledWith(snapshot.current.level, snapshot.current.sustain)
-    expect(rafCallbacks).toHaveLength(framesBefore)
-    expect(vi.getTimerCount()).toBe(timersBefore)
-    debugSampleIntervalMs.value = 100
-    runFrames(30, 34)
-    expect(h.analyser.debugSnapshot.value!.history.length - snapshot.history.length).toBe(10)
-    debugSampleIntervalMs.value = 0
-    runFrames(1000, 34)
-    const history = h.analyser.debugSnapshot.value!.history
-    expect(history.length).toBeLessThanOrEqual(601)
-    expect(history.at(-1)!.sampledAtMs - history[0]!.sampledAtMs).toBeLessThanOrEqual(20_000)
   })
 
   it('bounds history to twenty seconds and breaks it at a seek and a source change', async () => {

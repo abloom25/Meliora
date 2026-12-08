@@ -1,11 +1,12 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { defineConfig, type Plugin } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
 import { validateMusicConfig } from './shared/config-schema'
-import { generatePublicConfig } from './scripts/generate-public-config.mjs'
+import { renderPublicConfigModule } from './scripts/generate-public-config.mjs'
 import { publicMusicConfig } from './src/generated/public-config'
 import { DEV_MUSIC_PROXY_PREFIX } from './shared/dev-music-proxy'
 import { guardDevMusicProxy, isLocalConfigWriteAllowed } from './scripts/dev-request-guards'
@@ -13,6 +14,16 @@ import { DEV_SHARE_COVER_PATH } from './shared/share-cover'
 import { getShareCover } from './server/core/cover-handler'
 
 const localDevConfigPath = join(process.cwd(), '.meliora/config.local.json')
+const publicModulePath = join(process.cwd(), 'src/generated/public-config.ts')
+async function writeAtomically(path: string, contents: string) {
+  const temporary = path + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(temporary, contents)
+    await rename(temporary, path)
+  } finally {
+    await rm(temporary, { force: true })
+  }
+}
 const beatRuntimeModule = createRequire(import.meta.url)
   .resolve('onnxruntime-web/all')
   .replace(/\.js$/, '.mjs')
@@ -52,6 +63,7 @@ function melioraLocalConfigPlugin(): Plugin {
     name: 'meliora-local-config',
     apply: 'serve',
     configureServer(server) {
+      let pendingConfigWrite = Promise.resolve()
       server.middlewares.use(guardDevMusicProxy(musicApiEndpoint))
       server.middlewares.use(DEV_SHARE_COVER_PATH, async (request, response) => {
         const controller = new AbortController()
@@ -99,14 +111,18 @@ function melioraLocalConfigPlugin(): Plugin {
             return
           }
 
-          await mkdir(dirname(localDevConfigPath), { recursive: true })
-          await writeFile(localDevConfigPath, `${JSON.stringify(validation.config, null, 2)}\n`)
-          await generatePublicConfig({
-            configPath: localDevConfigPath,
-            adminEnv: { DEVELOPMENT: 'true' },
+          // Vite 已用当前 schema 校验过。直接渲染，避免长驻进程复用 CLI 临时编译的旧模块。
+          const config = validation.config
+          const write = pendingConfigWrite.then(async () => {
+            const moduleSource = await renderPublicConfigModule(config)
+            await mkdir(dirname(localDevConfigPath), { recursive: true })
+            await writeAtomically(localDevConfigPath, `${JSON.stringify(config, null, 2)}\n`)
+            await writeAtomically(publicModulePath, moduleSource)
           })
-          server.ws.send({ type: 'full-reload' })
+          pendingConfigWrite = write.catch(() => {})
+          await write
           sendJson(response, 200, { ok: true })
+          server.ws.send({ type: 'full-reload' })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           sendJson(response, 500, { error: message || '本地配置同步失败' })

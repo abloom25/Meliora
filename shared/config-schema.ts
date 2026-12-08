@@ -8,7 +8,12 @@ import type {
   PublicMusicConfig,
   UmamiConfig,
 } from './music-config'
-import { findMusicSourceKind, isMusicSourceEnabled } from './music-sources'
+import {
+  findMusicSourceKind,
+  isMusicSourceEnabled,
+  collectionKey,
+  validAlbumId,
+} from './music-sources'
 import { isPublicHttpsUrl, isValidUrl } from './utils/url-validation'
 import { CONFIG_LIMITS } from './constants'
 
@@ -186,6 +191,13 @@ export function validateMusicConfig(
         return
       }
       const playlist = item
+      if (
+        playlist.type !== undefined &&
+        playlist.type !== 'album' &&
+        playlist.type !== 'playlist'
+      ) {
+        errors.push(`playlists[${index}].type 必须是 playlist 或 album`)
+      }
       if (playlist.name !== undefined && typeof playlist.name !== 'string') {
         errors.push(`playlists[${index}].name 必须是字符串`)
       }
@@ -198,9 +210,17 @@ export function validateMusicConfig(
       if (typeof playlist.playlistId !== 'string' || !playlist.playlistId.trim()) {
         errors.push(`playlists[${index}].playlistId 必须是非空字符串`)
       } else if (playlist.server === 'netease' || playlist.server === 'tencent') {
-        const key = `${playlist.server}:${playlist.playlistId.trim()}`
+        const type = playlist.type === 'album' ? 'album' : 'playlist'
+        if (type === 'album' && !validAlbumId(playlist.server, playlist.playlistId.trim())) {
+          errors.push(`playlists[${index}] 专辑 ID 格式无效`)
+        }
+        const key = collectionKey({
+          server: playlist.server,
+          type,
+          playlistId: playlist.playlistId,
+        })
         if (playlistKeys.has(key)) {
-          errors.push(`playlists[${index}] 与已有歌单重复`)
+          errors.push(`playlists[${index}] 与已有${type === 'album' ? '专辑' : '歌单'}重复`)
         } else {
           playlistKeys.add(key)
         }
@@ -257,6 +277,7 @@ export function validateMusicConfig(
         server: item.server as MusicServer,
         playlistId: (item.playlistId as string).trim(),
       }
+      if (item.type === 'album') playlist.type = 'album'
       if (typeof item.enabled === 'boolean') playlist.enabled = item.enabled
       if (typeof item.name === 'string' && item.name.trim()) playlist.name = item.name.trim()
       if (typeof item.cover === 'string' && item.cover.trim()) playlist.cover = item.cover.trim()

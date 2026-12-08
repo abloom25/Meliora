@@ -7,7 +7,6 @@ import { usePlayerStore } from '../stores/player'
 import PlayerView from '../views/PlayerView.vue'
 
 let audioOptions: UseAudioPlayerOptions | undefined
-const comparisonCommands = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), export: vi.fn() }))
 
 vi.mock('../composables/useAudioPlayer', () => ({
   useAudioPlayer: (options: UseAudioPlayerOptions) => {
@@ -25,14 +24,6 @@ vi.mock('../composables/useAudioPlayer', () => ({
       beatBuildStatus: ref({ phase: 'idle', progress: 0, error: null }),
       beatDebug: ref(null),
       beatSchedulerDebug: ref(null),
-      beatComparison: ref(null),
-      canCompareBeats: ref(true),
-      startBeatComparison: comparisonCommands.start,
-      stopBeatComparison: comparisonCommands.stop,
-      beatComparisonRecording: ref({ sampleCount: 45, truncated: false }),
-      exportBeatComparison: comparisonCommands.export,
-      beatComparisonExporting: ref(false),
-      beatComparisonExportError: ref(null),
       audioPreloadDebug: ref([]),
     }
   },
@@ -86,9 +77,6 @@ function mountPlayer(realLyrics = false) {
 afterEach(() => {
   document.body.innerHTML = ''
   audioOptions = undefined
-  comparisonCommands.start.mockClear()
-  comparisonCommands.stop.mockClear()
-  comparisonCommands.export.mockClear()
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
 })
@@ -103,17 +91,19 @@ describe('player debug integration', () => {
       store.settings.debugPanelEnabled = true
       await nextTick()
       await wrapper.get('.settings-button').trigger('click')
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(wrapper.find('.settings-drawer [role="tab"]').exists()).toBe(true)
       expect(wrapper.find('input[aria-label="播放器调试面板"]').exists()).toBe(false)
       expect(wrapper.find('.debug-button').exists()).toBe(false)
       expect(wrapper.find('.debug-drawer').exists()).toBe(false)
       expect(audioOptions?.debugEnabled?.value).toBe(false)
-      expect(audioOptions?.beatComparisonEnabled?.value).toBe(false)
     } finally {
       cleanup()
     }
   })
 
-  it('opens comparison explicitly and wires its commands without changing playback mode', async () => {
+  it('opens playback diagnostics without changing the analysis mode', async () => {
     const { wrapper, store, cleanup } = mountPlayer()
     try {
       store.settings.debugPanelEnabled = true
@@ -121,20 +111,10 @@ describe('player debug integration', () => {
       await wrapper.get('.top-actions .debug-button').trigger('click')
       await vi.dynamicImportSettled()
       await flushPromises()
-      expect(audioOptions?.beatComparisonEnabled?.value).toBe(false)
-      await wrapper.get('[role="tab"][aria-controls$="comparison"]').trigger('click')
-      expect(audioOptions?.beatComparisonEnabled?.value).toBe(true)
-      const panel = wrapper.findComponent({ name: 'PlayerDebugPanel' })
-      panel.vm.$emit('compare-start')
-      panel.vm.$emit('compare-stop')
-      panel.vm.$emit('compare-export')
-      expect(comparisonCommands.start).toHaveBeenCalledTimes(1)
-      expect(comparisonCommands.stop).toHaveBeenCalledTimes(1)
-      expect(comparisonCommands.export).toHaveBeenCalledTimes(1)
-      expect(panel.props('comparisonExportSampleCount')).toBe(45)
+      await wrapper.get('[role="tab"][aria-controls$="playback"]').trigger('click')
+      expect(wrapper.get('[role="tabpanel"]').text()).toContain('播放状态')
       expect(store.settings.beatAnalysisMode).toBe('basic')
       await wrapper.get('[role="tab"][aria-controls$="beat"]').trigger('click')
-      expect(audioOptions?.beatComparisonEnabled?.value).toBe(false)
     } finally {
       cleanup()
     }
@@ -151,8 +131,14 @@ describe('player debug integration', () => {
       await vi.dynamicImportSettled()
       await flushPromises()
       const panel = wrapper.findComponent({ name: 'PlayerDebugPanel' })
-      await vi.waitFor(() => expect(panel.props('lyrics')?.trackId).toBe('one'))
+      expect(panel.props('lyrics')).toBeNull()
+      expect(panel.props('runtime')).toBeNull()
+      await wrapper.get('[role="tab"][aria-controls$="runtime"]').trigger('click')
       expect(panel.props('runtime')?.network.online).toBe(navigator.onLine)
+      expect(panel.props('lyrics')).toBeNull()
+      await wrapper.get('[role="tab"][aria-controls$="lyrics"]').trigger('click')
+      await vi.waitFor(() => expect(panel.props('lyrics')?.trackId).toBe('one'))
+      expect(panel.props('runtime')).toBeNull()
       expect(panel.props('lyricsWindow')?.open).toBe(false)
       expect(panel.props('lyricsWindowSupported')).toBe(true)
       panel.vm.$emit('toggle-lyrics-window')
@@ -172,6 +158,8 @@ describe('player debug integration', () => {
       expect(wrapper.find('.debug-button').exists()).toBe(false)
       expect(audioOptions?.debugEnabled?.value).toBe(false)
       await wrapper.get('.settings-button').trigger('click')
+      await vi.dynamicImportSettled()
+      await flushPromises()
       await wrapper.get('input[aria-label="播放器调试面板"]').setValue(true)
       expect(store.settings.debugPanelEnabled).toBe(true)
       expect(wrapper.find('.top-actions .debug-button').exists()).toBe(true)

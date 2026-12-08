@@ -131,6 +131,43 @@ describe('music service', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it.each(['tencent', 'netease'] as const)(
+    'includes a %s album in the library with playable Meting resources',
+    async (server) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          Response.json({
+            name: '测试专辑',
+            cover: '/album.png',
+            tracks: [{ id: '123', title: '单曲', artist: '歌手' }],
+          }),
+        ),
+      )
+      const result = await loadConfiguredTracks({
+        siteName: 'test',
+        apiEndpoint: 'https://test/api',
+        localTracks: [],
+        playlists: [{ server, type: 'album', playlistId: '42' }],
+      })
+      expect(fetch).toHaveBeenCalledWith(
+        `/api/playlist?server=${server}&id=42&type=album`,
+        expect.anything(),
+      )
+      expect(result.playlists[0]).toMatchObject({
+        id: `${server}:album:42`,
+        label: '测试专辑',
+        cover: '/album.png',
+      })
+      expect(result.tracks[0]).toMatchObject({
+        album: '测试专辑',
+        title: '单曲',
+        audioUrl: `https://test/api?server=${server}&type=url&id=123`,
+      })
+      expect(hasTrackLyricsSource(result.tracks[0]!)).toBe(true)
+    },
+  )
+
   it('publishes local tracks while all remote concurrency slots are waiting', async () => {
     const config: PublicMusicConfig = {
       siteName: 'test',

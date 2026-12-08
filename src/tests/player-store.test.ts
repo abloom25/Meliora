@@ -51,6 +51,24 @@ const tracks: Track[] = [
 ]
 
 describe('player store', () => {
+  it('refreshes a cached successor when a skipped track recovers or the new first choice fails', () => {
+    const store = usePlayerStore()
+    store.setTracks(tracks)
+    store.selectTrack(tracks[0]!, tracks)
+    const failures = new Set(['2'])
+    const unavailable = (id: string) => failures.has(id)
+    expect(store.peekNext(false, unavailable)?.id).toBe('3')
+    expect(store.peekNext(false, unavailable)?.id).toBe('3')
+    failures.clear()
+    expect(store.peekNext(false, unavailable)?.id).toBe('2')
+    failures.add('2')
+    failures.add('3')
+    store.settings.playMode = 'sequence'
+    expect(store.peekNext(false, unavailable)).toBeNull()
+    failures.delete('3')
+    expect(store.peekNext(false, unavailable)?.id).toBe('3')
+    expect(store.peekNext()?.id).toBe('2')
+  })
   it('blocks delayed and explicit session writes after this page loses playback ownership', async () => {
     vi.useFakeTimers()
     const store = usePlayerStore()

@@ -325,8 +325,8 @@ async function loadStoredConfig(configPath, encryptionKey) {
   return parseConfigJson(trimmed, configPath)
 }
 
-async function renderPublicConfigModule(publicConfig) {
-  const json = JSON.stringify(publicConfig, null, 2)
+export async function renderPublicConfigModule(config) {
+  const json = JSON.stringify(stripPrivateConfig(config), null, 2)
   const source = `import type { PublicMusicConfig } from '../../shared/music-config'\n\nexport const publicMusicConfig = ${json} satisfies PublicMusicConfig\n`
   const prettier = await import('prettier')
   const prettierOptions = (await prettier.resolveConfig(process.cwd())) ?? {}

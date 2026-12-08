@@ -48,6 +48,20 @@ describe('personal library', () => {
     expect(useLibraryStore().toggleFavorite(refreshed)).toBe(false)
   })
 
+  it('keeps named ranges after reload and distinguishes same-title recordings', () => {
+    const range = { start: 1.5, end: 3.25 }
+    const store = useLibraryStore()
+    store.saveBookmark(tracks[0]!, range, '旧名称')
+    store.saveBookmark(tracks[0]!, range, '和声')
+    store.saveBookmark(tracks[1]!, range, '现场')
+    store.saveBookmark(tracks[1]!, { start: 4, end: 2 }, '无效')
+    setActivePinia(createPinia())
+    const saved = useLibraryStore()
+    expect(saved.bookmarks.map((item) => item.name)).toEqual(['现场', '和声'])
+    saved.removeBookmark(saved.bookmarks[0]!)
+    expect(saved.bookmarks).toHaveLength(1)
+  })
+
   it('sorts recent and frequent songs without changing the queue or source list', () => {
     expect(selectLibraryTracks(tracks, [], records, new Set(), 'recent').map((t) => t.id)).toEqual([
       'c',

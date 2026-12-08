@@ -34,6 +34,7 @@ export interface WebAudioBackendOptions {
   backgroundSafe: boolean
   /** 初始总音量(0…1),缺省 1。之后一律由 setMasterVolume 说了算 */
   initialVolume?: number
+  sourceGain?: (source: string) => number
   /** 频谱降级时通知上层(队列小频谱要回退成序号) */
   onSpectrumLost?: () => void
 }
@@ -71,9 +72,10 @@ interface ChannelInternals {
 function createChannel(
   id: string,
   initial: HTMLAudioElement,
-  getMasterVolume: () => number,
+  getMasterVolume: (source: string) => number,
 ): ChannelInternals {
   let element = initial
+  let loadedSource = ''
   // 这一路的淡入淡出增益。单独记而不是从 element.volume 反推:
   // 总音量为 0 时反推不出来,而增益必须在总音量变化后仍然成立
   let channelGain = 1
@@ -94,7 +96,8 @@ function createChannel(
   }
 
   function applyGain() {
-    element.volume = clampGain(getMasterVolume() * channelGain)
+    const volume = clampGain(getMasterVolume(loadedSource) * channelGain)
+    if (element.volume !== volume) element.volume = volume
   }
 
   // <audio> 在少数状态下会拒绝写 currentTime 并抛 InvalidStateError
@@ -146,26 +149,30 @@ function createChannel(
       clearResume()
       pendingSeek = null
       element.src = url
+      loadedSource = url
+      applyGain()
       element.load()
     },
     setPreload(mode) {
       // A hint, not a hard byte limit. Never call load(): that discards useful buffers.
-      element.preload = mode
+      if (element.preload !== mode) element.preload = mode
     },
     source() {
       return element.currentSrc || element.src || ''
     },
     release() {
+      loadedSource = ''
       clearResume()
       pendingSeek = null
-      element.pause()
+      if (!element.hasAttribute('src')) return
+      if (!element.paused) element.pause()
       element.removeAttribute('src')
       // load() 会中止正在进行的下载,不做的话慢响应的连接会一直占着带宽
       element.load()
     },
     play() {
       clearResume()
-      element.preload = 'auto'
+      if (element.preload !== 'auto') element.preload = 'auto'
       return element.play()
     },
     pause() {
@@ -251,7 +258,7 @@ export function createWebAudioBackend(options: WebAudioBackendOptions): WebAudio
   // 总音量由后端自己持有:setMasterVolume 是唯一的写入口,
   // 从外部闭包现取会让传进来的音量与实际生效的音量可能不是同一个值
   let masterVolume = clampGain(options.initialVolume ?? 1)
-  const getMasterVolume = () => masterVolume
+  const getMasterVolume = (source: string) => masterVolume * (options.sourceGain?.(source) ?? 1)
 
   // 第一路出声,后两路预加载
   const internals = [

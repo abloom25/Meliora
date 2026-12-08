@@ -296,7 +296,7 @@
           </div>
           <div v-else-if="activeTab === 'playlists'" key="playlists" class="tab-wrapper">
             <div class="admin-section">
-              <h3 class="section-title">远程歌单</h3>
+              <h3 class="section-title">歌单与专辑</h3>
               <PlaylistEditor
                 :playlists="config.playlists"
                 @update:playlists="config = { ...config, playlists: $event }"

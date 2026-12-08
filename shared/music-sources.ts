@@ -6,7 +6,15 @@
 //
 // 放在 shared/ 是因为后端也要用:配置校验跑在服务端。
 
-import type { PublicMusicConfig } from './music-config'
+import type { MetingPlaylistConfig, MusicServer, PublicMusicConfig } from './music-config'
+
+export function collectionKey(item: Pick<MetingPlaylistConfig, 'server' | 'type' | 'playlistId'>) {
+  return `${item.server}:${item.type === 'album' ? 'album:' : ''}${item.playlistId.trim()}`
+}
+
+export function validAlbumId(server: MusicServer, id: string): boolean {
+  return server === 'tencent' ? /^[a-zA-Z0-9]{1,32}$/.test(id) : /^\d{1,20}$/.test(id)
+}
 
 export interface MusicSourceKind {
   /** 稳定标识。同时是配置里 `sources` 开关表的键,改名会让老配置失效 */
@@ -24,10 +32,10 @@ export interface MusicSourceKind {
 export const MUSIC_SOURCE_KINDS: readonly MusicSourceKind[] = [
   {
     id: 'meting',
-    label: '远程歌单',
-    description: '通过 Meting API 拉取网易云 / QQ 音乐的公开歌单',
+    label: '歌单与专辑',
+    description: '网易云音乐和 QQ 音乐的公开歌单与专辑',
     entriesKey: 'playlists',
-    unit: '个歌单',
+    unit: '项',
   },
   {
     id: 'local',

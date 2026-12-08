@@ -337,7 +337,11 @@ export function useLyricsEngine(options: LyricsEngineOptions) {
 
   function publishWindow(): void {
     if (!options.onWindowChange || !scene) return
-    const margin = STAGE_MARGIN_PX + viewportHeight * (1 + JUMP_TRAVEL_RATIO)
+    // A stationary first scene has no incoming rows in flight. Mount the extra
+    // travel distance only when scrolling or animating between lyric positions.
+    const travel =
+      mode === 'browse' || mountTransition !== 'none' ? viewportHeight * (1 + JUMP_TRAVEL_RATIO) : 0
+    const margin = STAGE_MARGIN_PX + travel
     const indices = new Set(rowWindow(offset - margin, offset + viewportHeight + margin))
     for (const index of scene.active ?? [Math.max(0, scene.focus)]) {
       if (index >= 0 && index < heights.length) indices.add(index)

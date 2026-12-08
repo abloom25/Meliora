@@ -60,8 +60,7 @@ export interface BeatAnalyserOptions {
   observeVisualFrame?: (now: number) => void
   track?: Ref<Track | null>
   debugEnabled?: Ref<boolean>
-  /** Higher diagnostic cadence only while the live comparison is visible. */
-  debugSampleIntervalMs?: Readonly<Ref<number>>
+  schedulerDebugEnabled?: Readonly<Ref<boolean>>
   mode?: Ref<BeatAnalysisMode>
   source?: Ref<string>
   durationSeconds?: Ref<number>
@@ -140,7 +139,7 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
     resourcePressure: options.resourcePressure,
     track: options.track,
     source: options.source ?? ref(''),
-    debugEnabled: options.debugEnabled,
+    debugEnabled: options.schedulerDebugEnabled ?? options.debugEnabled,
     mode: options.mode,
     durationSeconds: options.durationSeconds,
     adjacent: options.adjacent,
@@ -162,6 +161,8 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
   const connectedSources: Array<{
     source: MediaElementAudioSourceNode
     target: AudioNode
+    gate?: GainNode
+    waveform?: AnalyserNode
   }> = []
   let eqFilters: BiquadFilterNode[] = []
   let beatFrame = 0
@@ -273,12 +274,7 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
   function captureDebug(force = false): void {
     if (!options.debugEnabled?.value || isUnmounted) return
     const now = performance.now()
-    const requestedInterval = options.debugSampleIntervalMs?.value
-    const interval =
-      requestedInterval !== undefined && Number.isFinite(requestedInterval)
-        ? clamp(requestedInterval, 1000 / 30, 1000)
-        : BEAT_DEBUG_INTERVAL_MS
-    const append = now - lastDebugAt >= interval
+    const append = now - lastDebugAt >= BEAT_DEBUG_INTERVAL_MS
     if (!force && !append) return
     const audio = getActiveAudio()
     // Diagnostics observe the last actual render sample; they never advance its clock.
@@ -349,9 +345,11 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
   }
 
   function disconnectAnalysisGraph() {
-    for (const { source, target } of connectedSources) {
+    for (const { source, target, gate, waveform } of connectedSources) {
       try {
         source.disconnect(target)
+        if (waveform) source.disconnect(waveform)
+        gate?.disconnect()
       } catch {
         // The source may already have been disconnected by browser cleanup.
       }
@@ -851,6 +849,35 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
   )
 
   return {
+    albumOutput(audio: HTMLAudioElement) {
+      const input = eqFilters[0]
+      const route = connectedSources.find((entry) => entry.source.mediaElement === audio)
+      if (!input || !route || audioContext?.state !== 'running') return null
+      if (!route.gate) {
+        const gate = audioContext.createGain()
+        gate.connect(input)
+        route.source.disconnect(route.target)
+        route.source.connect(gate)
+        route.target = route.gate = gate
+      }
+      return {
+        context: audioContext,
+        input,
+        native: route.gate.gain,
+        snapshot() {
+          if (!route.waveform) {
+            route.waveform = audioContext!.createAnalyser()
+            route.waveform.fftSize = 1024
+            route.source.connect(route.waveform)
+            return null
+          }
+          const samples = new Float32Array(route.waveform.fftSize)
+          const time = audioContext!.currentTime
+          route.waveform.getFloatTimeDomainData(samples)
+          return { time, samples }
+        },
+      }
+    },
     beatLevel,
     spectrumLevels,
     startBeatAnalysis,

@@ -5,7 +5,10 @@
   import { BEAT_FLASH_RATE_STEPS, sanitizeBeatFlashRate } from '../core/analysis/beat-envelope'
   import type { BeatBuildStatus } from '../core/analysis/beat-timeline'
   import { formatTrackDisplayTitle } from '../core/library/tracks'
-  import type { LyricProviderSource, LyricStatus, Track } from '../core/types'
+  import type { LyricProviderSource, LyricStatus, SleepBoundary, Track } from '../core/types'
+  import { useLibraryStore } from '../stores/library'
+  import { bookmarkKey, type LyricBookmark } from '../core/lyrics/bookmarks'
+  import { lyricShareTimeLabel } from '../core/lyrics/share'
   import { APP_VERSION } from '../generated/app-version'
   import { usePlayerStore, type ResettableSettingKey } from '../stores/player'
   import Collapse from './Collapse.vue'
@@ -29,10 +32,11 @@
   const debugSettingsAvailable = import.meta.env.DEV
 
   const store = usePlayerStore()
+  const library = useLibraryStore()
   const { settings } = storeToRefs(store)
 
   // 各分组「恢复默认」覆盖的设置项。均衡器有自己的预设,不在这里重置
-  const PLAYBACK_KEYS: readonly ResettableSettingKey[] = ['volume', 'playMode']
+  const PLAYBACK_KEYS: readonly ResettableSettingKey[] = ['volume', 'playMode', 'loudnessMode']
   const TRANSITION_KEYS: readonly ResettableSettingKey[] = [
     'smoothTrackChange',
     'autoTransitionMode',
@@ -109,6 +113,7 @@
   const beatBrightnessLabel = computed(() => `${Math.round(settings.value.beatBrightness * 100)}%`)
 
   interface SleepTimerState {
+    boundary?: SleepBoundary | null
     minutes: number
     remaining: number
     displayMinutes: number
@@ -211,6 +216,9 @@
     cyclePlayMode: []
     sleepTimerInput: [value: number]
     sleepTimerChange: [value: number]
+    sleepBoundary: [mode: SleepBoundary | null]
+    playBookmark: [mark: LyricBookmark]
+    shareBookmark: [mark: LyricBookmark]
     toggleFullscreenMode: []
     openLyricsWindow: []
     installPwa: []
@@ -241,6 +249,17 @@
         >
           <template #icon><SlidersHorizontal :size="17" /></template>
         </SettingSlider>
+        <label class="setting-row">
+          <span
+            ><strong>响度均衡</strong
+            ><small>歌曲模式调低偏响的曲目，专辑模式为同一专辑保留一致增益</small></span
+          >
+          <select v-model="settings.loudnessMode" class="value-button" aria-label="响度均衡">
+            <option value="off">关闭</option>
+            <option value="track">按歌曲</option>
+            <option value="album">按专辑</option>
+          </select>
+        </label>
         <div class="setting-row">
           <span><strong>播放模式</strong><small>顺序 / 随机 / 单曲循环</small></span>
           <button class="value-button" @click="emit('cyclePlayMode')">
@@ -248,12 +267,14 @@
           </button>
         </div>
         <SleepTimerControl
+          :boundary="sleepTimer.boundary"
           :minutes="sleepTimer.minutes"
           :remaining="sleepTimer.remaining"
           :display-minutes="sleepTimer.displayMinutes"
           :progress="sleepTimer.progress"
           :options="sleepTimer.options"
           :format-remaining="sleepTimer.formatRemaining"
+          @boundary-change="emit('sleepBoundary', $event)"
           @input="emit('sleepTimerInput', $event)"
           @change="emit('sleepTimerChange', $event)"
         />
@@ -298,6 +319,44 @@
       />
     </template>
     <template #lyrics>
+      <section v-if="library.bookmarks.length" class="settings-section">
+        <SettingsSectionHeader title="片段书签" />
+        <div
+          v-for="mark in library.bookmarks"
+          :key="bookmarkKey(mark)"
+          class="setting-row bookmark-row"
+        >
+          <button
+            type="button"
+            class="bookmark-play"
+            :aria-label="'播放书签 ' + mark.name"
+            @click="emit('playBookmark', mark)"
+          >
+            <strong>{{ mark.name }}</strong>
+            <small
+              >{{ mark.title }} · {{ lyricShareTimeLabel(mark.start) }}–{{
+                lyricShareTimeLabel(mark.end)
+              }}</small
+            >
+          </button>
+          <button
+            type="button"
+            class="value-button"
+            :aria-label="'复制片段链接 ' + mark.name"
+            @click="emit('shareBookmark', mark)"
+          >
+            复制链接
+          </button>
+          <button
+            type="button"
+            class="value-button"
+            :aria-label="'删除书签 ' + mark.name"
+            @click="library.removeBookmark(mark)"
+          >
+            删除
+          </button>
+        </div>
+      </section>
       <section class="settings-section">
         <SettingsSectionHeader title="歌词" resettable @reset="store.resetSettings(LYRICS_KEYS)" />
         <SettingSlider
@@ -617,6 +676,21 @@
 </template>
 
 <style scoped lang="scss">
+  select.value-button {
+    color-scheme: dark;
+  }
+  .bookmark-play {
+    min-width: 0;
+    display: grid;
+    gap: 3px;
+    padding: 0;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
   .resume-hint {
     padding: 0 14px;
     color: var(--text-subtle);

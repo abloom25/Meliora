@@ -2,6 +2,7 @@ import type { Track } from '../../core/types'
 
 /** Meting API 返回的一条曲目。字段全是可选的,上游并不保证 */
 export interface MetingTrack {
+  album?: string
   title?: string
   author?: string
   pic?: string

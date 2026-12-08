@@ -2,6 +2,8 @@
   import { ref, toRaw } from 'vue'
   import { Plus, Trash2, Pencil, Check, X, ChevronDown } from '@lucide/vue'
   import type { MetingPlaylistConfig, MusicServer } from '../../../shared/music-config'
+  import { collectionKey, validAlbumId } from '../../../shared/music-sources'
+  import SegmentedControl from '../../components/SegmentedControl.vue'
   import ToggleSwitch from '../../components/ToggleSwitch.vue'
   import Dropdown from '../../components/Dropdown.vue'
   import ConfirmModal from './ConfirmModal.vue'
@@ -10,11 +12,20 @@
 
   const props = defineProps<{ playlists: MetingPlaylistConfig[] }>()
   const details = usePlaylistDetails(() => props.playlists)
-  const metadata = (item: MetingPlaylistConfig) =>
-    details.get(`${item.server}:${item.playlistId.trim()}`)
+  const metadata = (item: MetingPlaylistConfig) => details.get(collectionKey(item))
+  const kinds = [
+    { value: 'playlist', label: '歌单' },
+    { value: 'album', label: '专辑' },
+  ] as const
+  function idError(item: MetingPlaylistConfig): string {
+    if (item.type !== 'album') return item.playlistId.trim() ? '' : '歌单 ID 不能为空'
+    if (validAlbumId(item.server, item.playlistId.trim())) return ''
+    return item.server === 'netease' ? '请输入数字专辑 ID' : '请输入专辑 ID 或专辑 MID'
+  }
   const emit = defineEmits<{ 'update:playlists': [value: MetingPlaylistConfig[]] }>()
 
   const editingIndex = ref<number | null>(null)
+  const idTouched = ref(false)
   const pendingRemoveIndex = ref<number | null>(null)
 
   // 每条歌单的稳定内部标识:不随编辑内容变化,用作列表 key,
@@ -49,7 +60,7 @@
     const next = props.playlists.map((item, i) => {
       if (i !== index) return item
       const patched = { ...item, ...patch }
-      if (patched.server !== item.server || patched.playlistId.trim() !== item.playlistId.trim()) {
+      if (collectionKey(patched) !== collectionKey(item)) {
         delete patched.name
         delete patched.cover
       }
@@ -62,6 +73,7 @@
   }
 
   function add() {
+    idTouched.value = false
     emit('update:playlists', [
       ...props.playlists,
       { server: 'netease', playlistId: '', enabled: true },
@@ -95,6 +107,7 @@
   }
 
   function startEdit(index: number) {
+    idTouched.value = false
     editingIndex.value = index
   }
 
@@ -107,7 +120,7 @@
 
   function saveEdit(index: number) {
     const item = props.playlists[index]
-    if (!item?.playlistId.trim()) return
+    if (!item || idError(item)) return
     const resolved = metadata(item)
     if (resolved) update(index, resolved)
     editingIndex.value = null
@@ -128,7 +141,7 @@
 <template>
   <div class="playlist-editor">
     <Transition name="fade">
-      <div v-if="!playlists.length" class="empty">暂无远程歌单,点击下方添加</div>
+      <div v-if="!playlists.length" class="empty">暂无歌单或专辑</div>
     </Transition>
 
     <TransitionGroup name="list" tag="div" class="playlist-list">
@@ -140,6 +153,22 @@
       >
         <template v-if="editingIndex === index">
           <div class="edit-form">
+            <SegmentedControl
+              class="source-kind"
+              :value="playlist.type ?? 'playlist'"
+              role="group"
+              aria-label="来源类型"
+            >
+              <button
+                v-for="kind in kinds"
+                :key="kind.value"
+                type="button"
+                :aria-pressed="(playlist.type ?? 'playlist') === kind.value"
+                @click="update(index, { type: kind.value })"
+              >
+                {{ kind.label }}
+              </button>
+            </SegmentedControl>
             <Dropdown>
               <template #trigger="{ toggle }">
                 <button type="button" class="dropdown-trigger" @click="toggle">
@@ -167,12 +196,22 @@
             <div class="id-field">
               <BaseInput
                 :model-value="playlist.playlistId"
-                :class="{ invalid: !playlist.playlistId.trim() }"
+                :aria-invalid="idTouched && !!idError(playlist)"
+                :aria-label="playlist.type === 'album' ? '专辑 ID' : '歌单 ID'"
                 type="text"
-                placeholder="歌单 ID"
+                :placeholder="
+                  playlist.type === 'album'
+                    ? playlist.server === 'tencent'
+                      ? '专辑 ID 或 MID'
+                      : '专辑 ID'
+                    : '歌单 ID'
+                "
                 @update:model-value="update(index, { playlistId: $event })"
+                @blur="idTouched = true"
               />
-              <small v-if="!playlist.playlistId.trim()" class="field-error">歌单 ID 不能为空</small>
+              <small v-if="idTouched && idError(playlist)" class="field-error">{{
+                idError(playlist)
+              }}</small>
               <small v-if="metadata(playlist)" class="resolved-playlist">{{
                 metadata(playlist)?.name
               }}</small>
@@ -182,8 +221,9 @@
               <button
                 type="button"
                 class="icon-btn confirm"
-                :class="{ disabled: !playlist.playlistId.trim() }"
-                title="保存"
+                :disabled="!!idError(playlist)"
+                :class="{ disabled: !!idError(playlist) }"
+                title="确认条目"
                 @click="saveEdit(index)"
               >
                 <Check :size="16" />
@@ -205,7 +245,7 @@
               loading="lazy"
             />
             <span class="server-tag" :class="playlist.server">
-              {{ serverLabel(playlist.server) }}
+              {{ serverLabel(playlist.server) }}{{ playlist.type === 'album' ? ' · 专辑' : '' }}
             </span>
             <span class="playlist-id">{{
               metadata(playlist)?.name || playlist.name || playlist.playlistId || '未设置'
@@ -238,12 +278,14 @@
 
     <button class="add-button" type="button" @click="add">
       <Plus :size="15" />
-      <span>添加歌单</span>
+      <span>添加歌单或专辑</span>
     </button>
 
     <ConfirmModal
       :visible="pendingRemoveIndex !== null"
-      title="删除这个歌单?"
+      :title="
+        playlists[pendingRemoveIndex ?? 0]?.type === 'album' ? '删除这个专辑？' : '删除这个歌单？'
+      "
       cancel-text="取消"
       confirm-text="确认删除"
       danger
@@ -264,6 +306,7 @@
 
 <style scoped lang="scss">
   .playlist-editor {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -299,6 +342,9 @@
     }
 
     &.editing {
+      width: 100%;
+      max-width: 610px;
+      box-sizing: border-box;
       background: color-mix(in srgb, var(--accent), transparent 94%);
       border-color: color-mix(in srgb, var(--accent), transparent 75%);
       z-index: 30;
@@ -404,10 +450,28 @@
   }
 
   .edit-form {
-    display: flex;
-    align-items: flex-start;
+    display: grid;
+    grid-template-columns: max-content max-content minmax(0, 1fr) max-content;
+    align-items: start;
     gap: 10px;
     width: 100%;
+  }
+  .source-kind {
+    align-self: start;
+  }
+  .source-kind button {
+    padding-inline: 10px;
+  }
+  @container (max-width: 510px) {
+    .edit-form {
+      grid-template-columns: minmax(0, 1fr) max-content;
+    }
+    .source-kind {
+      justify-self: start;
+    }
+    .edit-form > :nth-child(2) {
+      justify-self: end;
+    }
   }
 
   .dropdown-trigger {
@@ -481,13 +545,18 @@
   }
 
   .id-field {
-    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 3px;
   }
 
-  :deep(.base-input.invalid) {
+  .id-field :deep(input) {
+    width: 100%;
+    max-width: none;
+    box-sizing: border-box;
+  }
+  :deep(.base-input[aria-invalid='true']) {
     border-color: #ff5a5a;
 
     &:focus {

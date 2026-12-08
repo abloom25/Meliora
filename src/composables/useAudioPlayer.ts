@@ -2,37 +2,33 @@ import { createBeatVisualRenderer } from '../platform/web/beat-visuals'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { usePlayerStore } from '../stores/player'
-import type { Track } from '../core/types'
+import type { SleepBoundary, Track } from '../core/types'
+import { trackExcerpt, type TrackExcerpt } from '../core/library/track-share'
+import { usePlaybackLoudness } from './usePlaybackLoudness'
 import type { AudioChannel } from '../core/audio/backend'
-import type { LyricPlaybackState } from '../core/lyrics/render-schedule'
+import type { PlaybackDebug, DebugTab } from '../core/analysis/player-debug'
+import { createPlaybackClock } from '../platform/web/playback-clock'
 import type { BeatPreloadTarget } from '../core/analysis/beat-timeline'
-import { sanitizeBeatFlashRate } from '../core/analysis/beat-envelope'
 import { shouldUseIOSBackgroundSafeAudio } from '../platform/web/browser'
 import { createWebAudioBackend } from '../platform/web/audio-backend'
+import { createAlbumClock } from '../platform/web/album-clock'
+import { hasHandoffBuffer } from '../platform/web/audio-buffer'
 import {
   describePlaybackFailure,
   resolveFailureAction,
   type PlaybackFailureReason,
 } from '../core/audio/failure'
-import { previousMeansRestart, resolveSeek, shouldStartAutoCrossfade } from '../core/audio/timeline'
-import { planSmartMix, type MixTransition } from '../core/audio/smart-mix'
+import { previousMeansRestart, resolveSeek } from '../core/audio/timeline'
+import { equalPowerGains, type MixTransition } from '../core/audio/smart-mix'
+import { createAutoTransitionScheduler } from '../platform/web/auto-transition-scheduler'
 import { useBeatAnalyser } from '../platform/web/useBeatAnalyser'
 import { useEqualizer } from './useEqualizer'
-import {
-  usePreloadPool,
-  preloadCover,
-  type PreloadDirection,
-  type PreloadSlot,
-} from './usePreloadPool'
+import { usePreloadPool, preloadCover, type PreloadDirection } from './usePreloadPool'
 import { FADE_IN_DURATION_MS, FADE_OUT_DURATION_MS } from '../core/audio/fade'
 import { createAudioGain } from '../platform/web/audio-gain'
 import { createPlaybackTransition } from '../platform/web/playback-transition'
 import { createMediaSession } from '../platform/web/media-session'
-import { useAudioPreloadDebug } from '../platform/web/useAudioPreloadDebug'
-import { useBeatComparison } from '../platform/web/useBeatComparison'
-import { useBeatThisModels } from '../platform/web/useBeatThisModels'
-import { useJsonDownload } from '../platform/web/useJsonDownload'
-import { APP_VERSION } from '../generated/app-version'
+import { readPlaybackChannel, useAudioPreloadDebug } from '../platform/web/useAudioPreloadDebug'
 import { useListeningStats } from '../platform/web/useListeningStats'
 import { createPlaybackRecovery } from '../platform/web/playback-recovery'
 import { usePlaybackBudget } from '../platform/web/usePlaybackBudget'
@@ -43,10 +39,14 @@ import { createPlaybackSync } from '../platform/web/playback-sync'
 import { createPlaybackWatchdog } from '../platform/web/playback-watchdog'
 
 export interface UseAudioPlayerOptions {
+  isAlbumSuccessor?: (from: Track, to: Track) => boolean
+  albumKey?: (track: Track) => string | undefined
+  sleepBoundary?: Ref<SleepBoundary | null>
+  onSetSleepBoundary?: (mode: SleepBoundary | null) => void
+  showNotice?: (message: string) => void
   /** Only observe diagnostic data while its panel is visible. */
   debugEnabled?: Readonly<Ref<boolean>>
-  /** Comparison work is available only on its visible diagnostic tab. */
-  beatComparisonEnabled?: Readonly<Ref<boolean>>
+  debugTab?: Readonly<Ref<DebugTab>>
   /**
    * 可选：返回需要每帧同步 `--beat-level` CSS 变量的目标节点列表。
    * 由节拍渲染适配器消费，与分析器的采样逻辑分离。
@@ -66,28 +66,52 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
   const followingTab = ref(false)
   const detachedTabPosition = ref<number | null>(null)
   const localPlaying = computed(() => isPlaying.value && !followingTab.value)
+  const sleepBoundary = options.sleepBoundary ?? ref<SleepBoundary | null>(null)
+  const excerpt = shallowRef<TrackExcerpt | null>(null)
+  let excerptAlarm: number | undefined
+  let sourceGain: (source: string) => number = () => 1
   let tabSync: ReturnType<typeof createPlaybackSync> | null = null
   const debugEnabled = computed(() => import.meta.env.DEV && options.debugEnabled?.value === true)
-  const comparisonEnabled = computed(
-    () => debugEnabled.value && options.beatComparisonEnabled?.value === true,
-  )
   if (!['basic', 'beat-this-small', 'beat-this-standard'].includes(settings.value.beatAnalysisMode))
     settings.value.beatAnalysisMode = 'basic'
+  const debugFor = (...tabs: DebugTab[]) =>
+    computed(
+      () => debugEnabled.value && (!options.debugTab || tabs.includes(options.debugTab.value)),
+    )
   const iosBackgroundSafeAudio = shouldUseIOSBackgroundSafeAudio()
   const backend = createWebAudioBackend({
     backgroundSafe: iosBackgroundSafeAudio,
     initialVolume: settings.value.volume,
+    sourceGain: (source) => sourceGain(source),
     // 跨源素材被 Web Audio 拒绝后频谱不可用,队列小频谱要回退成序号
     onSpectrumLost: () => {
       spectrumAvailable.value = false
     },
   })
   const channels = backend.channels()
+  const transitionStatus = ref('')
+  const lastTransition = ref('')
+  const albumClock = createAlbumClock(
+    (from, to, mix) => autoTransition.boundary(from, to, mix),
+    (element) => autoTransition.ended(element),
+    undefined,
+    {
+      sourceGain: (source) => sourceGain(source),
+      status: (value) => {
+        transitionStatus.value = value
+      },
+      mixProgress: (progress) => {
+        if (!store.activeMix) return
+        const gains = equalPowerGains(progress)
+        store.activeMix.incomingGain = gains.incoming
+        store.activeMix.outgoingGain = gains.outgoing
+        if (progress === 1 && retiringChannel) finishOutgoing(retiringChannel)
+      },
+    },
+  )
   const transition = createPlaybackTransition()
   const { cancelGainAnimation, clearGainAnimationFrames, crossfadePlayers, fadePlayer } =
     createAudioGain()
-  let automaticCrossfadeStarted = false
-  let mixTimer: number | undefined
   let playbackVersion = 0
   let allowInterruptedStart = false
   let disposed = false
@@ -100,8 +124,16 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
   // 而不是一排静止的柱子
   const spectrumAvailable = ref(!iosBackgroundSafeAudio)
   let degradationWarned = false
-  const lyricPlaybackListeners = new Set<() => void>()
   const waitingChannels = new Set<AudioChannel>()
+  const playbackClock = createPlaybackClock({
+    backend,
+    albumPosition: albumClock.position,
+    remote: () => (followingTab.value ? (tabSync?.read() ?? null) : null),
+    detachedPosition: () => detachedTabPosition.value,
+    playing: () => isPlaying.value,
+    localPlaying: () => localPlaying.value,
+    waiting: waitingChannels,
+  })
   const coordination = createPlaybackCoordinator({
     onLost() {
       listening.flush()
@@ -146,8 +178,8 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       if (!channel.source() || waitingChannels.has(channel)) return null
       return {
         identity: `${playbackVersion}:${channel.id}:${channel.source()}`,
-        position: channel.currentTime(),
-        ended: channel.ended(),
+        position: playbackClock.displayTime(channel),
+        ended: channel.ended() && !albumClock.owns(backend.elementOf(channel)),
       }
     },
     onStall: (reload) => {
@@ -165,57 +197,6 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     },
   })
   watch(localPlaying, (playing) => (playing ? progressWatchdog.start() : progressWatchdog.stop()))
-
-  function notifyLyricsPlayback(): void {
-    if (disposed) return
-    for (const listener of lyricPlaybackListeners) listener()
-    tabSync?.publish()
-  }
-
-  function displayTime(channel: AudioChannel): number {
-    return channel.pendingSeekTime() ?? channel.currentTime()
-  }
-
-  function getLyricsPlaybackState(): LyricPlaybackState {
-    const shared = followingTab.value ? tabSync?.read() : null
-    if (shared)
-      return {
-        timeSeconds: shared.position,
-        playing: shared.playing && shared.advancing,
-        playbackRate: shared.playbackRate,
-        seeking: shared.seeking,
-      }
-    if (detachedTabPosition.value !== null)
-      return {
-        timeSeconds: detachedTabPosition.value,
-        playing: false,
-        playbackRate: 1,
-        seeking: false,
-      }
-    const channel = backend.active()
-    const audio = backend.elementOf(channel)
-    const targetTime = channel.pendingSeekTime()
-    const seeking = targetTime !== null || audio.seeking
-    return {
-      timeSeconds: targetTime ?? channel.currentTime(),
-      playing:
-        !disposed &&
-        !seeking &&
-        isPlaying.value &&
-        !audio.paused &&
-        !audio.ended &&
-        !waitingChannels.has(channel) &&
-        audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA,
-      playbackRate: audio.playbackRate,
-      seeking,
-    }
-  }
-
-  function subscribeLyricsPlayback(listener: () => void): () => void {
-    if (disposed) return () => undefined
-    lyricPlaybackListeners.add(listener)
-    return () => lyricPlaybackListeners.delete(listener)
-  }
 
   function schedulePlayerTimeout(callback: () => void, delay: number): number {
     const version = playbackVersion
@@ -246,12 +227,13 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     playing: localPlaying,
     source: computed(() => currentTrack.value?.audioUrl ?? ''),
     getActiveAudio: () => backend.elementOf(backend.active()),
-    subscribe: subscribeLyricsPlayback,
+    subscribe: playbackClock.subscribe,
   })
   const {
     beatLevel,
     spectrumLevels,
     startBeatAnalysis,
+    albumOutput,
     stopBeatAnalysis,
     preanalysis,
     resetBeatTracking,
@@ -273,8 +255,8 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     players: channels.map((channel) => backend.elementOf(channel)),
     getActiveAudio: () => backend.elementOf(backend.active()),
     isPlaying: localPlaying,
-    debugEnabled,
-    debugSampleIntervalMs: computed(() => (comparisonEnabled.value ? 1000 / 30 : 100)),
+    debugEnabled: debugFor('beat'),
+    schedulerDebugEnabled: debugFor('beat', 'preload'),
     mode: computed(() => settings.value.beatAnalysisMode),
     beatFlashRate: computed(() => settings.value.beatFlashRate),
     beatVisualDelay: computed(() => settings.value.beatVisualDelay),
@@ -305,68 +287,12 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     onSpectrum: beatVisuals.renderSpectrum,
     onEqFiltersReady: bindEqFilters,
     onTainted: (audio) => {
+      albumClock.reset()
       backend.degradeForTaint(audio)
-      notifyLyricsPlayback()
+      playbackClock.notify()
       degradeBeatAnalysis()
     },
   })
-
-  const comparisonModels = useBeatThisModels()
-  const beatComparison = useBeatComparison({
-    source: computed(() => currentTrack.value?.audioUrl ?? ''),
-    durationSeconds: duration,
-    flashRate: computed(() => sanitizeBeatFlashRate(settings.value.beatFlashRate)),
-    enabled: comparisonEnabled,
-    debug: debugSnapshot ?? shallowRef(null),
-    liveTimeline: preanalysis.timeline,
-    liveMode: computed(() => settings.value.beatAnalysisMode),
-    modelAvailable: computed(() => ({
-      small: comparisonModels.status.value.small.phase === 'ready',
-      standard: comparisonModels.status.value.standard.phase === 'ready',
-    })),
-    getPlaybackSeconds: () => backend.active().currentTime(),
-    getPlaybackState: () => {
-      const audio = backend.elementOf(backend.active())
-      return {
-        timeSeconds: audio.currentTime,
-        playing:
-          isPlaying.value &&
-          !audio.paused &&
-          !audio.ended &&
-          audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA,
-        playbackRate: audio.playbackRate,
-        seeking: audio.seeking,
-      }
-    },
-    acquirePause: (signal) => preanalysis.acquirePause(signal, { foregroundFirst: true }),
-  })
-  const comparisonDownload = useJsonDownload()
-  watch(() => currentTrack.value?.audioUrl, comparisonDownload.clearError, { flush: 'sync' })
-
-  async function exportBeatComparison(): Promise<boolean> {
-    if (beatComparison.recordingStats.value.sampleCount === 0) return false
-    const source = currentTrack.value?.audioUrl
-    const exportedAtIso = new Date().toISOString()
-    const stamp = exportedAtIso.replace(/[:.]/g, '-')
-    return comparisonDownload.download(() => {
-      if (
-        currentTrack.value?.audioUrl !== source ||
-        beatComparison.recordingStats.value.sampleCount === 0
-      )
-        throw new Error('Comparison source changed')
-      return beatComparison.exportData({
-        exportedAtIso,
-        title: currentTrack.value?.title,
-        artist: currentTrack.value?.artist,
-        appVersion: APP_VERSION,
-        playbackRate: backend.elementOf(backend.active()).playbackRate,
-        requestedSampleIntervalMs: 1000 / 30,
-        beatBrightness: settings.value.beatBrightness,
-        beatVisualDelayMs: settings.value.beatVisualDelay,
-        beatFlashEnabled: settings.value.beatFlash,
-      })
-    }, `meliora-beat-comparison-${stamp}.json`)
-  }
 
   const {
     preloadSlots,
@@ -376,9 +302,12 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     isTrackFailed,
     predictNextTrack,
     clearPreloads,
+    pruneRemovedTracks,
+    reconcileSpare,
     resetSlotChannels,
     clearSlot,
-    transferLyricsForPromotion,
+    detachSlot,
+    promoteSlot,
     clearPreloadMessage,
     findSlotByTrack,
     slotCanStart,
@@ -401,8 +330,193 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     },
   })
 
+  sourceGain = usePlaybackLoudness({
+    mode: () => settings.value.loudnessMode,
+    tracks: () => store.tracks,
+    albumKey: (track) => options.albumKey?.(track),
+    current: currentTrack,
+    duration,
+    playing: localPlaying,
+    adjacent: adjacentBeatTargets,
+    refresh: () => {
+      backend.setMasterVolume(settings.value.volume)
+      albumClock.setVolume(settings.value.volume)
+    },
+  })
+
+  function sameAlbum(from: Track, to: Track) {
+    const group = options.albumKey?.(from)
+    return options.isAlbumSuccessor?.(from, to) || (!!group && group === options.albumKey?.(to))
+  }
+  function albumTimerNext() {
+    const track = currentTrack.value
+    if (!track || store.currentIndex < 0) return null
+    for (let index = store.currentIndex + 1; index < store.queue.length; index++) {
+      const target = store.queue[index]!
+      if (!sameAlbum(track, target)) break
+      if (!isTrackFailed(target.id)) return target
+    }
+    return null
+  }
+  function stopAtTrackEnd() {
+    return sleepBoundary.value === 'track' || (sleepBoundary.value === 'album' && !albumTimerNext())
+  }
+  function blockHandoff() {
+    if (excerpt.value || sleepBoundary.value === 'track') return true
+    if (sleepBoundary.value !== 'album') return false
+    const next = albumTimerNext()
+    return !next || next.id !== predictNextTrack(false)?.id
+  }
+  function setBoundary(mode: SleepBoundary | null) {
+    tabSync?.command({ action: 'boundary', mode })
+    if (options.onSetSleepBoundary) options.onSetSleepBoundary(mode)
+    else sleepBoundary.value = mode
+  }
+  function clearExcerpt() {
+    if (!tabSync?.command({ action: 'clearExcerpt' })) excerpt.value = null
+  }
+  function openExcerpt(track: Track, range: TrackExcerpt, autoplay: boolean) {
+    const times = trackExcerpt(range.start, range.end)
+    if (!times) return
+    if (tabSync?.command({ action: 'excerpt', trackId: track.id, range: times, play: autoplay }))
+      return
+    pauseLocal()
+    if (currentTrack.value?.id !== track.id) store.selectQueuedTrack(track)
+    excerpt.value = times
+    if (!fitExcerptToDuration(backend.active().duration())) return
+    seek(times.start)
+    if (autoplay) void play()
+  }
+  function finishExcerpt() {
+    const range = excerpt.value
+    if (!range) return
+    excerpt.value = null
+    pauseLocal()
+    seek(range.end)
+    options.showNotice?.('片段已结束，按播放键可继续听整首')
+  }
+  function fitExcerptToDuration(total: number | null) {
+    const range = excerpt.value
+    if (!range || !total || range.end <= total) return true
+    if (range.start < total) {
+      excerpt.value = { start: range.start, end: total }
+      return true
+    }
+    excerpt.value = null
+    pauseLocal()
+    seek(0)
+    options.showNotice?.('片段起点超过了这首歌的时长，可从头播放')
+    return false
+  }
+  function checkExcerpt() {
+    window.clearTimeout(excerptAlarm)
+    if (!excerpt.value || !localPlaying.value || disposed) return
+    const channel = backend.active()
+    if (channel.pendingSeekTime() !== null || waitingChannels.has(channel)) return
+    const left = excerpt.value.end - playbackClock.displayTime(channel)
+    if (left <= 0) {
+      const total = channel.duration()
+      if (total !== null && excerpt.value.end >= total) naturalEnd()
+      else finishExcerpt()
+    } else
+      excerptAlarm = window.setTimeout(
+        checkExcerpt,
+        Math.max(40, (left * 1000) / (backend.elementOf(channel).playbackRate || 1)),
+      )
+  }
+  function naturalEnd() {
+    const stop = stopAtTrackEnd()
+    if (stop) sleepBoundary.value = null
+    if (excerpt.value) finishExcerpt()
+    else if (stop) {
+      pauseLocal()
+      options.showNotice?.('定时关闭已完成')
+    } else if (settings.value.playMode === 'single' && sleepBoundary.value !== 'album')
+      replayCurrentTrack()
+    else void next(false)
+  }
+  const autoTransition = createAutoTransitionScheduler({
+    backend,
+    clock: albumClock,
+    currentTrack: () => currentTrack.value,
+    nextTrack: predictNextTrack,
+    nextSlot: () => preloadSlots.next,
+    ownsPlayback: () =>
+      !disposed && localPlaying.value && detachedTabPosition.value === null && coordination.owns(),
+    busy: () => transition.isPreparing() || retiringChannel !== null || blockHandoff(),
+    settings: () => settings.value,
+    isAlbumContinuation,
+    mixAnalysis: preanalysis.mixAnalysis,
+    displayTime: playbackClock.displayTime,
+    waiting: waitingChannels,
+    output: albumOutput,
+    buffering: () => budget.pressure.value === 'buffering',
+    handoff: (target, mix, clockHandoff) => {
+      void switchToTrack(target, {
+        mix,
+        clockHandoff,
+        shouldPlay: true,
+        direction: 'next',
+        waitForReady: true,
+        updateStore: () => store.nextTrack(false, target.id),
+      })
+    },
+    onEnd: naturalEnd,
+  })
+
   const audioPreloadDebug = useAudioPreloadDebug({
-    enabled: debugEnabled,
+    watchSources: [
+      adjacentBeatTargets,
+      currentTrack,
+      spectrumAvailable,
+      isPlaying,
+      () => settings.value.preloadNextTrack,
+      () => settings.value.autoTransitionMode,
+      () => settings.value.playMode,
+      () => settings.value.adaptivePerformance,
+      budget.pressure,
+      followingTab,
+      transitionStatus,
+      lastTransition,
+      () => !!store.activeMix,
+    ],
+    enabled: debugFor('playback', 'preload'),
+    tab: options.debugTab,
+    readPlayback: () => {
+      const channel = backend.active()
+      const audio = backend.elementOf(channel)
+      const pcm = albumClock.owns(audio)
+      const next = preloadSlots.next
+      const preload = settings.value.preloadNextTrack
+      const nextTrack = next.channel === retiringChannel ? null : next.track
+      function transitionMode(): PlaybackDebug['transitionMode'] {
+        if (!preload) return 'off'
+        if (settings.value.playMode === 'single') return 'single'
+        if (!backend.supportsOverlap()) return 'compatible'
+        if (nextTrack && isAlbumContinuation(nextTrack)) return 'album'
+        return settings.value.autoTransitionMode
+      }
+      const mode = transitionMode()
+      return {
+        ...readPlaybackChannel(channel, audio, {
+          track: currentTrack.value,
+          following: followingTab.value,
+          retrying: recovery.active(),
+          localPlaying: localPlaying.value,
+          pcm,
+          waiting: waitingChannels.has(channel),
+        }),
+        ...albumClock.diagnostics(),
+        pressure: settings.value.adaptivePerformance ? budget.pressure.value : null,
+        nextTitle: nextTrack?.title ?? null,
+        transitionMode: mode,
+        lead:
+          (mode === 'album' || mode === 'smart-mix') && nextTrack
+            ? albumClock.lookahead(next.channel.duration() ?? 0)
+            : null,
+        mix: store.activeMix ? { ...store.activeMix } : null,
+      }
+    },
     getElements: () => channels.map((channel) => backend.elementOf(channel)),
     getSlots: () =>
       (['previous', 'next'] as const).map((direction) => {
@@ -417,26 +531,14 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       }),
   })
   watch(
-    [
-      () => debugSnapshot?.value,
-      adjacentBeatTargets,
-      currentTrack,
-      spectrumAvailable,
-      isPlaying,
-      () => settings.value.preloadNextTrack,
-    ],
-    audioPreloadDebug.refresh,
-    { flush: 'post' },
-  )
-
-  watch(
     () => currentTrack.value?.id,
     () => resetBeatTracking(),
   )
 
   // 用户的新操作接管播放；旧 Promise、跳歌定时器和增益动画不再有写入权。
-  function invalidatePlayback(resetRecovery = true): void {
-    cancelMixTimer()
+  function invalidatePlayback(resetRecovery = true, preserveAlbum = false): void {
+    autoTransition.cancel()
+    if (!preserveAlbum) albumClock.reset()
     progressWatchdog.reset()
     allowInterruptedStart = false
     clearWaitingTimeout()
@@ -451,26 +553,36 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     transition.cancel()
     for (const timeout of pendingPlayerTimeouts) window.clearTimeout(timeout)
     pendingPlayerTimeouts.clear()
+    const retiring = retiringChannel
     retiringChannel = null
+    store.activeMix = null
     if (wasPreparing) clearPreloads()
     for (const channel of channels) {
       cancelGainAnimation(channel)
       if (channel !== backend.active()) {
-        channel.pause()
+        if (channel === retiring || !backend.elementOf(channel).paused) channel.pause()
         channel.setGain(0)
       }
     }
     backend.active().setGain(1)
-    automaticCrossfadeStarted = false
     refreshTargets()
   }
 
   function finishOutgoing(channel: AudioChannel): void {
     channel.pause()
     channel.setGain(0)
-    if (retiringChannel === channel) retiringChannel = null
+    if (retiringChannel === channel) {
+      retiringChannel = null
+      store.activeMix = null
+    }
     refreshTargets()
     scheduleAdjacentPreload()
+    const active = backend.active()
+    if (albumClock.owns(backend.elementOf(active))) {
+      queueMicrotask(() => {
+        if (albumClock.owns(backend.elementOf(active))) autoTransition.tick(active)
+      })
+    }
   }
 
   // 跨源污染的善后全部在后端内部完成:换掉底层元素、迁移播放位置、重挂监听,
@@ -504,9 +616,8 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       channel.setGain(0)
     }
     backend.setActive(channels[0]!)
-    notifyLyricsPlayback()
+    playbackClock.notify()
     backend.active().setGain(1)
-    automaticCrossfadeStarted = false
     currentTime.value = 0
     duration.value = 0
     isPlaying.value = false
@@ -545,7 +656,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     stopBeatAnalysis()
     recovery.fail()
     channel.pause()
-    notifyLyricsPlayback()
+    playbackClock.notify()
     return true
   }
 
@@ -562,7 +673,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       channel === backend.active()
     channel.load(currentTrack.value.audioUrl)
     channel.seek(position)
-    currentTime.value = displayTime(channel)
+    currentTime.value = playbackClock.displayTime(channel)
     void channel
       .play()
       .then(() => {
@@ -573,7 +684,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
         isPlaying.value = true
         store.clearResume()
         guardedStartBeatAnalysis()
-        notifyLyricsPlayback()
+        playbackClock.notify()
       })
       .catch((error: unknown) => {
         if (!isCurrent()) return
@@ -624,7 +735,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       const position = retryPosition ?? currentTime.value
       channel.load(currentTrack.value!.audioUrl)
       channel.seek(position)
-      currentTime.value = displayTime(channel)
+      currentTime.value = playbackClock.displayTime(channel)
     }
     const source = channel.source()
     const trackId = currentTrack.value?.id
@@ -673,26 +784,27 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
   function replayCurrentTrack() {
     if (!currentTrack.value) return
     listening.restartVisit()
-    automaticCrossfadeStarted = false
     backend.active().seek(0)
     currentTime.value = 0
-    notifyLyricsPlayback()
+    playbackClock.notify()
     void play()
   }
 
   function seek(time: number) {
     if (!Number.isFinite(time)) return
     if (tabSync?.command({ action: 'seek', position: Math.max(0, time) })) return
+    if (excerpt.value && (time < excerpt.value.start || time >= excerpt.value.end))
+      excerpt.value = null
     if (detachedTabPosition.value !== null) {
       const target = Math.max(0, duration.value > 0 ? Math.min(time, duration.value) : time)
       detachedTabPosition.value = target
       currentTime.value = target
-      notifyLyricsPlayback()
+      playbackClock.notify()
       return
     }
     if (Number.isFinite(time) && transition.isPreparing()) invalidatePlayback()
-    cancelMixTimer()
-    automaticCrossfadeStarted = false
+    autoTransition.cancel()
+    albumClock.reset()
     // 时长未知时通道会自己记下目标位置、等时长可用再落位;
     // 界面要立刻反映用户意图,所以两种结果都同步 currentTime
     const channel = backend.active()
@@ -710,32 +822,12 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     channel.seek(resolution.time)
     if (recovery.active()) recoveryPosition = resolution.time
     currentTime.value = resolution.time
-    notifyLyricsPlayback()
+    playbackClock.notify()
     tabSync?.publish(true)
   }
 
-  // 出声通道与预加载槽换位:新曲目那一路转正,旧的退到反方向的槽里
-  // (往回切时它就是"下一首",已经加载好可以直接用)
-  function replaceActiveWithSlot(slot: PreloadSlot, direction: PreloadDirection) {
-    const outgoing = backend.active()
-    const oldTrack = currentTrack.value
-    const incoming = slot.channel
-    const reverseSlot = preloadSlots[direction === 'next' ? 'previous' : 'next']
-    const spare = reverseSlot.channel
-    slot.cleanup?.()
-    reverseSlot.cleanup?.()
-    backend.setActive(incoming)
-    slot.channel = spare
-    slot.track = null
-    slot.ready = null
-    reverseSlot.channel = outgoing
-    reverseSlot.track = oldTrack
-    reverseSlot.ready = oldTrack ? Promise.resolve(true) : null
-    const releaseIncomingLyrics = transferLyricsForPromotion(slot, reverseSlot)
-    return { outgoing, oldTrack, incoming, releaseIncomingLyrics }
-  }
-
   interface SwitchOptions {
+    clockHandoff?: boolean
     mix?: MixTransition
     shouldPlay: boolean
     direction: PreloadDirection
@@ -743,20 +835,56 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     updateStore: () => void
   }
 
+  function isAlbumContinuation(target: Track): boolean {
+    const from = currentTrack.value
+    return (
+      !!from &&
+      (settings.value.playMode === 'sequence' || settings.value.playMode === 'loop') &&
+      !!options.isAlbumSuccessor?.(from, target)
+    )
+  }
+
   async function switchToTrack(track: Track, switchOptions: SwitchOptions): Promise<boolean> {
     const { shouldPlay, direction: requestedDirection, waitForReady, updateStore } = switchOptions
-    if (disposed || transition.isPreparing()) return false
+    if (disposed || (waitForReady && transition.isPreparing())) return false
+    if (
+      waitForReady &&
+      shouldPlay &&
+      (settings.value.autoTransitionMode === 'smart-mix' || isAlbumContinuation(track))
+    ) {
+      const standby = backend.elementOf(preloadSlots.next.channel)
+      const reason = switchOptions.clockHandoff
+        ? '音频时钟'
+        : !settings.value.preloadNextTrack
+          ? '未开启预加载'
+          : !backend.supportsOverlap()
+            ? '设备兼容模式'
+            : albumClock.fallbackReason() ||
+              (budget.pressure.value === 'buffering'
+                ? '正在缓冲'
+                : !albumOutput
+                  ? '音频时钟不可用'
+                  : preloadSlots.next.track?.id !== track.id
+                    ? '备用音轨尚未载入'
+                    : !hasHandoffBuffer(standby)
+                      ? '备用音轨缓冲不足'
+                      : '未能及时预约')
+      lastTransition.value = `${currentTrack.value?.title ?? ''} → ${track.title} · ${switchOptions.clockHandoff ? reason : '原生切换：' + reason}`
+    }
     detachedTabPosition.value = null
     if (shouldPlay) coordination.claim()
-    invalidatePlayback()
+    invalidatePlayback(true, switchOptions.clockHandoff)
     const controller = transition.begin()
     if (!controller) return false
     // 异常时也释放准备阶段；任务身份继续保护异步播放与淡入淡出的回调。
     try {
       const wasPlaying = isPlaying.value
       const mix = switchOptions.mix
+      const albumHandoff = waitForReady && shouldPlay && isAlbumContinuation(track)
       const useCrossfade =
         !iosBackgroundSafeAudio &&
+        !backend.active().ended() &&
+        !albumHandoff &&
         wasPlaying &&
         shouldPlay &&
         (mix !== undefined ||
@@ -767,9 +895,10 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
 
       if (waitForReady) {
         const ready =
-          slot.track?.id === track.id && slot.track.audioUrl === track.audioUrl
-            ? await (slot.ready ?? Promise.resolve(slotCanStart(slot, track)))
-            : await loadSlot(direction, track)
+          slotCanStart(slot, track) ||
+          (slot.track?.id === track.id && slot.track.audioUrl === track.audioUrl
+            ? await slot.ready
+            : await loadSlot(direction, track))
         if (!transition.isCurrent(controller)) return false
         if (!ready) {
           clearFailedTrack(track.id)
@@ -780,7 +909,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
           }
           // The previous song has ended. Commit the intended next song so its
           // ordinary startup/recovery path owns offline waiting and retry.
-          clearSlot(slot)
+          detachSlot(slot)
           slot.track = track
           slot.ready = null
           slot.channel.setGain(0)
@@ -791,7 +920,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
         slot.track.audioUrl !== track.audioUrl ||
         !slot.channel.source()
       ) {
-        clearSlot(slot)
+        detachSlot(slot)
         slot.track = track
         slot.ready = null
         slot.channel.setGain(0)
@@ -802,34 +931,36 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       // ===== 极简同步阶段:只做通道切换 + reactivity =====
       // 其余工作(syncMediaSession / 旧通道收尾 / 预加载调度)全部推迟到 microtask 之后,
       // 把连点时的感知延迟压到最低。
-      for (const channel of channels) cancelGainAnimation(channel)
       const previous = backend.active()
       const previousGain = previous.gain()
       if (useCrossfade && !mix) {
         void fadePlayer(previous, previousGain, 0, FADE_OUT_DURATION_MS)
       }
 
-      const { outgoing, oldTrack, incoming, releaseIncomingLyrics } = replaceActiveWithSlot(
-        slot,
-        direction,
-      )
+      const oldTrack = currentTrack.value
+      const { outgoing, incoming, releaseIncomingLyrics } = promoteSlot(slot, oldTrack)
       retiringChannel = outgoing
       const outgoingSource = outgoing.source()
       mountActiveAudioForIOS()
-      // 统一收尾被取消的上一次切换遗留的出声通道:旧切换在任务身份检查处
-      // 提前 return,跳过了它负责的暂停;而本次开头的 cancelGainAnimation 又会把那一路
-      // 进行中的淡出停在半路。除本次这两路外一律静音暂停,保证不会留下还在响的通道。
-      for (const channel of channels) {
-        if (channel === incoming || channel === outgoing) continue
-        cancelGainAnimation(channel)
-        channel.pause()
-        channel.seek(0)
-        channel.setGain(0)
+      // 智能混音可能已经在备用音轨上定位。手动切歌和专辑顺播都从零开始。
+      const offset = albumClock.position(backend.elementOf(incoming)) ?? mix?.offset ?? 0
+      if (Math.abs((incoming.pendingSeekTime() ?? incoming.currentTime()) - offset) > 0.01)
+        incoming.seek(offset)
+      incoming.setGain(useCrossfade && !switchOptions.clockHandoff ? 0 : 1)
+
+      if ((useCrossfade || switchOptions.clockHandoff) && mix && oldTrack) {
+        const total = outgoing.duration()
+        store.activeMix = {
+          outgoing: oldTrack.title,
+          incoming: track.title,
+          outgoingPosition: total ? Math.min(1, Math.max(0, outgoing.currentTime() / total)) : 0,
+          outgoingGain: 1,
+          incomingGain: 0,
+        }
       }
-      // 预加载好的那一路本来就在 0,只有必要时才回绕
-      const offset = mix?.offset ?? 0
-      if (Math.abs(displayTime(incoming) - offset) > 0.01) incoming.seek(offset)
-      incoming.setGain(useCrossfade ? 0 : 1)
+
+      // 专辑接缝先把 play 交给浏览器音频线程，再通知队列、歌词、封面等同步观察者。
+      const albumStart = albumHandoff ? incoming.play() : undefined
 
       // 同步写入 reactivity：UI 立刻刷新到新歌（标题/封面/进度归零）。
       clearPreloadMessage()
@@ -846,9 +977,9 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       currentTime.value = offset
       duration.value = incoming.duration() ?? 0
       isPlaying.value = shouldPlay
-      notifyLyricsPlayback()
+      reconcileSpare(direction)
+      playbackClock.notify()
       refreshTargets()
-      automaticCrossfadeStarted = false
       transition.release(controller)
 
       if (!shouldPlay) {
@@ -879,6 +1010,8 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
         // 先把失败原因归一出来:后面的 clearSlot 会清掉通道的 src,
         // 事后再 classifyFailure 只会得到"没有可用的音频地址"这种不准确的结论
         const reason = incoming.classifyFailure(error)
+        if (switchOptions.clockHandoff) albumClock.reset()
+        store.activeMix = null
         if (handleRecoverableFailure(incoming, reason)) return
         // 后端主动中止不拉黑曲目，也不触发失败跳过。
         if (reason === 'aborted') {
@@ -908,7 +1041,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
           const reverseSlot = preloadSlots[direction === 'next' ? 'previous' : 'next']
           reverseSlot.cleanup?.()
           backend.setActive(outgoing)
-          notifyLyricsPlayback()
+          playbackClock.notify()
           retiringChannel = null
           outgoing.setGain(1)
           reverseSlot.channel = incoming
@@ -921,7 +1054,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
           } finally {
             committingSwitch = false
           }
-          currentTime.value = displayTime(outgoing)
+          currentTime.value = playbackClock.displayTime(outgoing)
           duration.value = outgoing.duration() ?? 0
           refreshTargets()
           mountActiveAudioForIOS()
@@ -953,8 +1086,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
         }
       }
       pendingStart = { channel: incoming, fail: failStart }
-      void incoming
-        .play()
+      void (albumStart ?? incoming.play())
         .then(() => {
           // 启动期间用户又点了别的歌：本次播放作废，让新流程接管收尾
           if (startSettled || !transition.isCurrent(controller)) return
@@ -962,12 +1094,13 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
           pendingStart = null
           // 播放成功即解除失败标记：手动点选曾被拉黑的曲目时立即恢复
           clearFailedTrack(track.id)
-          currentTime.value = displayTime(incoming)
+          currentTime.value = playbackClock.displayTime(incoming)
           duration.value = incoming.duration() ?? 0
           isPlaying.value = true
           store.errorMessage = ''
           guardedStartBeatAnalysis()
-          if (useCrossfade && retiringChannel === outgoing) {
+          if (switchOptions.clockHandoff && mix && albumClock.mixing()) return
+          if (useCrossfade && !switchOptions.clockHandoff && retiringChannel === outgoing) {
             const fadeInPromise =
               waitForReady && outgoing !== incoming
                 ? crossfadePlayers(
@@ -975,6 +1108,14 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
                     incoming,
                     mix
                       ? Math.max(0, mix.startAt + mix.seconds - outgoing.currentTime()) * 1000
+                      : undefined,
+                    mix
+                      ? (gains) => {
+                          if (store.activeMix) {
+                            store.activeMix.outgoingGain = gains.outgoing
+                            store.activeMix.incomingGain = gains.incoming
+                          }
+                        }
                       : undefined,
                   )
                 : fadePlayer(incoming, 0, 1, FADE_IN_DURATION_MS)
@@ -1004,7 +1145,6 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       })
     )
       return
-    invalidatePlayback()
     await switchToTrack(track, {
       shouldPlay: true,
       direction: 'next',
@@ -1016,7 +1156,6 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
   async function selectQueuedAndPlay(track: Track): Promise<void> {
     if (tabSync?.command({ action: 'select', trackId: track.id })) return
     if (!store.queue.some((item) => item.id === track.id)) return
-    invalidatePlayback()
     await switchToTrack(track, {
       shouldPlay: true,
       direction: 'next',
@@ -1027,9 +1166,10 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
 
   async function next(manual = true) {
     if (manual && tabSync?.command({ action: 'next' })) return
-    if (manual) invalidatePlayback()
-    const track = predictNextTrack(manual)
+    const albumStop = !manual && sleepBoundary.value === 'album'
+    const track = albumStop ? albumTimerNext() : predictNextTrack(manual)
     if (!track) {
+      if (albumStop) sleepBoundary.value = null
       pause()
       seek(0)
       return
@@ -1038,14 +1178,14 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       shouldPlay: isPlaying.value,
       direction: 'next',
       waitForReady: !manual,
-      updateStore: () => store.nextTrack(manual, track.id),
+      updateStore: () => store.nextTrack(manual || albumStop, track.id),
     })
   }
 
   async function previous() {
     if (tabSync?.command({ action: 'previous' })) return
-    invalidatePlayback()
     if (previousMeansRestart(backend.active().currentTime())) {
+      invalidatePlayback()
       listening.restartVisit()
       seek(0)
       return
@@ -1064,7 +1204,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
   const mediaSession = createMediaSession({
     currentTrack: () => currentTrack.value,
     isPlaying: () => isPlaying.value,
-    currentTime: () => getLyricsPlaybackState().timeSeconds,
+    currentTime: () => playbackClock.read().timeSeconds,
     play,
     pause,
     seek,
@@ -1078,6 +1218,14 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     ([track], previousValue) => {
       if (followingTab.value) return
       const previousTrack = previousValue?.[0]
+      if (previousTrack && previousTrack.id !== track?.id) {
+        excerpt.value = null
+        if (
+          sleepBoundary.value === 'track' ||
+          (sleepBoundary.value === 'album' && (!track || !sameAlbum(previousTrack, track)))
+        )
+          sleepBoundary.value = null
+      }
       if (detachedTabPosition.value !== null && previousTrack?.id === track?.id) return
       detachedTabPosition.value = null
       if (!track) {
@@ -1100,11 +1248,10 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       mountActiveAudioForIOS()
       backend.active().load(track.audioUrl)
       refreshTargets()
-      automaticCrossfadeStarted = false
       const resume = store.getResumePosition(track)
       if (resume !== null) {
         backend.active().seek(resume)
-        currentTime.value = displayTime(backend.active())
+        currentTime.value = playbackClock.displayTime(backend.active())
       }
       syncMediaSession()
       scheduleAdjacentPreload()
@@ -1118,14 +1265,32 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     (volume) => {
       // 总音量作用于所有通道:正在淡入淡出的那一路也要按新的总音量重算
       backend.setMasterVolume(volume)
+      albumClock.setVolume(volume)
     },
     { immediate: true },
   )
   watch(
+    () => settings.value.autoTransitionMode,
+    () => {
+      if (albumClock.mixing()) invalidatePlayback()
+      else if (!isAlbumContinuationForNext()) {
+        autoTransition.cancel()
+        albumClock.reset()
+      }
+    },
+    { flush: 'sync' },
+  )
+  function isAlbumContinuationForNext() {
+    const target = predictNextTrack(false)
+    return !!target && isAlbumContinuation(target)
+  }
+  watch(
     () => settings.value.playMode,
     () => {
+      autoTransition.cancel()
+      if (albumClock.mixing()) invalidatePlayback()
+      else albumClock.reset()
       if (transition.isPreparing()) invalidatePlayback()
-      clearPreloads()
       scheduleAdjacentPreload()
     },
     { flush: 'sync' },
@@ -1134,6 +1299,9 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     () => settings.value.preloadNextTrack,
     (enabled) => {
       if (!enabled) {
+        autoTransition.cancel()
+        if (albumClock.mixing()) invalidatePlayback()
+        else albumClock.reset()
         if (transition.isPreparing()) invalidatePlayback()
         clearPreloads()
       } else scheduleAdjacentPreload()
@@ -1145,101 +1313,38 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     () => {
       if (followingTab.value) return
       if (!committingSwitch) invalidatePlayback()
-      clearPreloads()
+      pruneRemovedTracks()
       scheduleAdjacentPreload()
     },
     { flush: 'sync' },
   )
   watch(isPlaying, syncMediaSession)
-  watch([isPlaying, () => currentTrack.value?.audioUrl], notifyLyricsPlayback, { flush: 'post' })
-
-  function cancelMixTimer(): void {
-    window.clearTimeout(mixTimer)
-    mixTimer = undefined
-  }
-
-  function trySmartMix(channel: AudioChannel, armTimer: boolean): void {
-    const track = currentTrack.value
-    const slot = preloadSlots.next
-    const target = slot.track
-    const audio = backend.elementOf(channel)
-    const total = channel.duration()
-    if (
-      disposed ||
-      !localPlaying.value ||
-      detachedTabPosition.value !== null ||
-      !coordination.owns() ||
-      settings.value.autoTransitionMode !== 'smart-mix' ||
-      !settings.value.preloadNextTrack ||
-      settings.value.playMode === 'single' ||
-      !backend.supportsOverlap() ||
-      !track ||
-      !target ||
-      channel !== backend.active() ||
-      channel.ended() ||
-      audio.paused ||
-      audio.seeking ||
-      audio.playbackRate !== 1 ||
-      channel.pendingSeekTime() !== null ||
-      waitingChannels.has(channel) ||
-      transition.isPreparing() ||
-      retiringChannel ||
-      !total ||
-      total - channel.currentTime() > 9 ||
-      !slotCanStart(slot, target) ||
-      backend.elementOf(slot.channel).readyState < HTMLMediaElement.HAVE_FUTURE_DATA
-    )
-      return
-    const predicted = predictNextTrack(false)
-    if (predicted?.id !== target.id || predicted.audioUrl !== target.audioUrl) return
-    const mix = planSmartMix(
-      total,
-      slot.channel.duration() ?? 0,
-      preanalysis.mixAnalysis(track.audioUrl),
-      preanalysis.mixAnalysis(target.audioUrl),
-      channel.currentTime(),
-    )
-    if (!mix) return
-    const delay = mix.startAt - channel.currentTime()
-    if (delay > 0.012) {
-      // timeupdate 通常相隔数百毫秒。靠近选定拍点时单独唤醒，并再次按媒体时钟确认。
-      if (armTimer && delay <= 0.5 && mixTimer === undefined) {
-        mixTimer = window.setTimeout(() => {
-          mixTimer = undefined
-          trySmartMix(channel, false)
-        }, delay * 1000)
+  watch(
+    [sleepBoundary, excerpt],
+    () => {
+      if (followingTab.value) return
+      tabSync?.publish(true)
+      if (!blockHandoff()) return
+      autoTransition.cancel()
+      albumClock.cancelNext()
+      if (transition.isPreparing() && !committingSwitch) {
+        invalidatePlayback()
+        if (localPlaying.value && backend.active().ended()) naturalEnd()
       }
-      return
-    }
-    void switchToTrack(target, {
-      mix,
-      shouldPlay: true,
-      direction: 'next',
-      waitForReady: true,
-      updateStore: () => store.nextTrack(false, target.id),
-    })
-  }
+    },
+    { flush: 'sync' },
+  )
+  watch([localPlaying, excerpt], checkExcerpt, { flush: 'post' })
+  watch([isPlaying, () => currentTrack.value?.audioUrl], playbackClock.notify, { flush: 'post' })
 
   function handleTimeUpdate(channel: AudioChannel) {
     if (followingTab.value || detachedTabPosition.value !== null || channel !== backend.active())
       return
-    currentTime.value = displayTime(channel)
+    currentTime.value = playbackClock.displayTime(channel)
     if (channel.pendingSeekTime() !== null) return
-    const nextSlot = preloadSlots.next
-    if (settings.value.autoTransitionMode === 'smart-mix') trySmartMix(channel, true)
-    else if (
-      isPlaying.value &&
-      shouldStartAutoCrossfade(channel.currentTime(), channel.duration(), {
-        smoothTrackChange: settings.value.smoothTrackChange,
-        nextTrackReady: Boolean(nextSlot.track && slotCanStart(nextSlot, nextSlot.track)),
-        alreadyStarted: automaticCrossfadeStarted,
-        // iOS 后台安全模式只有一路出声,不能提前叠着放
-        supportsOverlap: backend.supportsOverlap(),
-      })
-    ) {
-      automaticCrossfadeStarted = true
-      void next(false)
-    }
+    if (excerpt.value) {
+      checkExcerpt()
+    } else autoTransition.tick(channel)
     mediaSession.syncPosition(channel.currentTime(), channel.duration())
   }
 
@@ -1254,8 +1359,9 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     const syncDuration = () => {
       if (!isActive()) return
       duration.value = channel.duration() ?? 0
-      currentTime.value = displayTime(channel)
-      notifyLyricsPlayback()
+      fitExcerptToDuration(duration.value)
+      currentTime.value = playbackClock.displayTime(channel)
+      playbackClock.notify()
     }
 
     channelSubscriptions.push(
@@ -1305,35 +1411,46 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
         if (isActive()) clearWaitingTimeout()
         if (isActive()) recovery.settled()
         if (isActive()) guardedStartBeatAnalysis()
-        if (isActive()) notifyLyricsPlayback()
+        if (isActive()) playbackClock.notify()
       }),
       channel.on('waiting', () => {
+        if (albumClock.owns(backend.elementOf(channel))) return
+        if (isActive()) {
+          autoTransition.cancel()
+          if (albumClock.armed(backend.elementOf(channel))) albumClock.reset()
+        }
         waitingChannels.add(channel)
         if (isActive()) watchStarvedPlayback(channel)
-        if (isActive()) notifyLyricsPlayback()
+        if (isActive()) playbackClock.notify()
         if (isActive()) tabSync?.publish(true)
       }),
       channel.on('emptied', () => {
         waitingChannels.delete(channel)
-        if (isActive()) notifyLyricsPlayback()
+        if (isActive()) playbackClock.notify()
       }),
       channel.on('pause', () => {
         if (!isActive() || transition.isPreparing() || recovery.active()) return
+        // A bookmark can pause, seek and play within one gesture. By the time
+        // the queued pause event arrives, the element may already be playing again.
+        if (!backend.elementOf(channel).paused) return
         // 自然播完时浏览器先派 pause 再派 ended:这里若把 isPlaying 置 false,
         // ended 里的 next(false) 会以 shouldPlay=false 切歌但不播放。
         // 手动暂停走 pause() 直接置位,不受这条守卫影响
         if (channel.ended()) return
+        autoTransition.cancel()
+        albumClock.reset()
         isPlaying.value = false
         stopBeatAnalysis()
       }),
       channel.on('ended', () => {
         if (!isActive() || transition.isPreparing() || !isPlaying.value || !coordination.owns())
           return
-        if (settings.value.playMode === 'single') {
-          replayCurrentTrack()
+        if (albumClock.owns(backend.elementOf(channel))) {
+          autoTransition.tick(channel)
           return
         }
-        void next(false)
+        if (albumClock.armed(backend.elementOf(channel))) return
+        naturalEnd()
       }),
       channel.on('error', () => {
         if (!isActive() || !coordination.canPersist()) return
@@ -1356,8 +1473,31 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
         channel.on(event, () => {
           if (event === 'canplay' || event === 'loadeddata') waitingChannels.delete(channel)
           if (isActive()) {
-            if (event === 'seeked') currentTime.value = displayTime(channel)
-            notifyLyricsPlayback()
+            if (
+              event === 'ratechange' ||
+              (event === 'seeking' && channel.pendingSeekTime() === null)
+            ) {
+              autoTransition.cancel()
+              albumClock.reset()
+            }
+            if (event === 'seeked') {
+              currentTime.value = playbackClock.displayTime(channel)
+              if (
+                excerpt.value &&
+                channel.pendingSeekTime() === null &&
+                currentTime.value + 0.1 < excerpt.value.start
+              ) {
+                excerpt.value = null
+                pauseLocal()
+                options.showNotice?.('这个音源无法跳到片段起点，可播放整首歌曲')
+              }
+            }
+            if (
+              excerpt.value &&
+              (event === 'seeked' || event === 'ratechange' || event === 'canplay')
+            )
+              checkExcerpt()
+            playbackClock.notify()
           }
           if (isActive() && event !== 'timeupdate') tabSync?.publish(true)
         }),
@@ -1377,7 +1517,6 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     // 过渡期间失败也要释放锁,否则后续所有切歌都会被永久挡在入口
     const wasTransitioning = transition.isPreparing()
     invalidatePlayback()
-    automaticCrossfadeStarted = false
     if (failedTrack) markTrackFailed(failedTrack.id)
     if (wasTransitioning) {
       console.warn('[useAudioPlayer] 切歌过程中当前音频出错', failedTrack?.id ?? '(无曲目)')
@@ -1409,7 +1548,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     getSnapshot: () => {
       const track = currentTrack.value
       if (!track) return null
-      const clock = getLyricsPlaybackState()
+      const clock = playbackClock.read()
       return {
         track,
         position: clock.timeSeconds,
@@ -1418,6 +1557,8 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
         advancing: clock.playing,
         playbackRate: clock.playbackRate,
         seeking: clock.seeking,
+        ...(excerpt.value ? { excerpt: excerpt.value } : {}),
+        ...(sleepBoundary.value ? { boundary: sleepBoundary.value } : {}),
       }
     },
     onSnapshot(state) {
@@ -1429,13 +1570,15 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
         detachedTabPosition.value = null
       }
       store.setSyncedTrack(state.track)
+      excerpt.value = state.excerpt ?? null
+      sleepBoundary.value = state.boundary ?? null
       store.clearResume()
       currentTime.value = state.position
       duration.value = state.duration
       isPlaying.value = state.playing
       store.errorMessage = ''
       preloadMessage.value = ''
-      notifyLyricsPlayback()
+      playbackClock.notify()
       syncMediaSession()
       mediaSession.syncPosition(state.position, state.duration)
     },
@@ -1448,10 +1591,21 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       detachedTabPosition.value = state.position
       followingTab.value = false
       currentTime.value = state.position
-      notifyLyricsPlayback()
+      playbackClock.notify()
     },
     async onCommand(command) {
       switch (command.action) {
+        case 'boundary':
+          setBoundary(command.mode)
+          break
+        case 'clearExcerpt':
+          clearExcerpt()
+          break
+        case 'excerpt': {
+          const track = store.tracks.find((item) => item.id === command.trackId)
+          if (track) openExcerpt(track, command.range, command.play)
+          break
+        }
         case 'play':
           await play()
           break
@@ -1482,6 +1636,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       }
     },
   })
+  playbackClock.subscribe(() => tabSync?.publish())
   watch(
     () => [settings.value.tabCoordination, settings.value.syncTabPlayback] as const,
     ([coordinated, sync]) => {
@@ -1500,7 +1655,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       const channel = backend.active()
       try {
         if (channel.source() === new URL(currentTrack.value.audioUrl, window.location.href).href)
-          currentTime.value = displayTime(channel)
+          currentTime.value = playbackClock.displayTime(channel)
       } catch {
         /* Invalid sources are handled by the track watcher. */
       }
@@ -1517,6 +1672,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
   window.addEventListener('pagehide', handlePageHide)
 
   onBeforeUnmount(() => {
+    window.clearTimeout(excerptAlarm)
     try {
       window.removeEventListener('pagehide', handlePageHide)
       saveSession()
@@ -1526,7 +1682,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
       disposed = true
       progressWatchdog.stop()
       recovery.dispose()
-      lyricPlaybackListeners.clear()
+      playbackClock.dispose()
       waitingChannels.clear()
       invalidatePlayback()
 
@@ -1572,24 +1728,23 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
   })
 
   return {
+    excerpt,
+    openExcerpt,
+    clearExcerpt,
+    setBoundary,
     beatLevel,
     listeningStats: listening.stats,
     clearListeningHistory: listening.clear,
-    getPlaybackSeconds: () => getLyricsPlaybackState().timeSeconds,
-    getLyricsPlaybackState,
-    subscribeLyricsPlayback,
+    getPlaybackSeconds: () => playbackClock.read().timeSeconds,
+    getLyricsPlaybackState: playbackClock.read,
+    subscribeLyricsPlayback: playbackClock.subscribe,
     beatBuildStatus: preanalysis.status,
     beatDebug: debugSnapshot ?? shallowRef(null),
     beatSchedulerDebug: preanalysis.debugSnapshot ?? shallowRef(null),
-    beatComparison: beatComparison.snapshot,
-    canCompareBeats: beatComparison.canStart,
-    startBeatComparison: beatComparison.start,
-    stopBeatComparison: beatComparison.stop,
-    beatComparisonRecording: beatComparison.recordingStats,
-    exportBeatComparison,
-    beatComparisonExporting: comparisonDownload.exporting,
-    beatComparisonExportError: comparisonDownload.error,
     audioPreloadDebug: audioPreloadDebug.state,
+    playbackDebug: audioPreloadDebug.playback,
+    transitionStatus,
+    lastTransition,
     retryBeatBuild: preanalysis.retry,
     spectrumLevels,
     spectrumAvailable,

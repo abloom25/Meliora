@@ -1,13 +1,8 @@
 import type { LyricWord } from '../types'
+import type { PlaybackClockState } from '../audio/timeline'
 import { lyricWordMotionEnd } from './word-motion'
 
-/** Actual media state, independent of DOM and of the player's requested play state. */
-export interface LyricPlaybackState {
-  timeSeconds: number
-  playing: boolean
-  playbackRate: number
-  seeking: boolean
-}
+export type LyricPlaybackState = PlaybackClockState
 
 export type LyricRenderSchedule =
   | { kind: 'frame' }

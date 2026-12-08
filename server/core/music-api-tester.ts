@@ -1,7 +1,8 @@
 import type { ConfigPayload } from './types'
 import { validateMusicConfig } from '../../shared/config-schema'
 import { CONFIG_LIMITS } from '../../shared/constants'
-import { buildMetingPlaylistUrl } from '../../shared/music-api'
+import { buildMetingPlaylistUrl, buildMetingResourceUrl } from '../../shared/music-api'
+import { fetchPlatformAlbum } from './album'
 import { getPlaybackSupportError } from '../../shared/playback-support'
 import { jsonResponse } from './http'
 import { ResponseTooLargeError, readJsonWithLimit } from './read-json-with-limit'
@@ -70,7 +71,24 @@ async function testPlaylistApi(
 ): Promise<PlaylistApiCheck> {
   let cleanup = () => {}
   try {
-    const fetched = await fetchWithTimeout(buildMetingPlaylistUrl(config.apiEndpoint, playlist))
+    const album =
+      playlist.type === 'album'
+        ? await fetchPlatformAlbum(playlist.server, playlist.playlistId)
+        : undefined
+    const firstTrack = album?.tracks[0]
+    if (album && !firstTrack) {
+      return {
+        server: playlist.server,
+        playlistId: playlist.playlistId,
+        ok: false,
+        trackCount: 0,
+        error: '专辑没有公开曲目',
+      }
+    }
+    const url = firstTrack
+      ? buildMetingResourceUrl(config.apiEndpoint, playlist.server, 'song', firstTrack.id)
+      : buildMetingPlaylistUrl(config.apiEndpoint, playlist)
+    const fetched = await fetchWithTimeout(url)
     cleanup = fetched.cleanup
     const response = fetched.response
     if (response.status >= 300 && response.status < 400) {
@@ -95,7 +113,10 @@ async function testPlaylistApi(
     }
 
     const payload = await readJsonWithLimit(response, CONFIG_LIMITS.MAX_TEST_RESPONSE_BYTES)
-    if (!Array.isArray(payload)) {
+    if (
+      !Array.isArray(payload) ||
+      (album && !payload.some((track) => typeof track?.url === 'string' && track.url))
+    ) {
       return {
         server: playlist.server,
         playlistId: playlist.playlistId,
@@ -111,7 +132,7 @@ async function testPlaylistApi(
       playlistId: playlist.playlistId,
       ok: true,
       status: response.status,
-      trackCount: payload.length,
+      trackCount: album?.tracks.length ?? payload.length,
     }
   } catch (error) {
     return {
@@ -147,7 +168,7 @@ export async function testMusicApi(input: unknown): Promise<Response> {
     (playlist) => playlist.enabled !== false && playlist.playlistId.trim(),
   )
   if (!playlists.length) {
-    return jsonResponse({ error: '请先添加一个启用的歌单' }, 400)
+    return jsonResponse({ error: '请先添加一个启用的歌单或专辑' }, 400)
   }
 
   const results = await runLimited(playlists, (playlist) => testPlaylistApi(config, playlist))

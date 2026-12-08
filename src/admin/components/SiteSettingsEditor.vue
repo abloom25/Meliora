@@ -279,7 +279,7 @@
       <div class="setting-row api-test-row">
         <span class="row-label">
           <strong>服务端连通测试</strong>
-          <small>测试公开歌单接口；浏览器跨域访问需在播放器确认</small>
+          <small>测试公开歌单与专辑接口，浏览器播放请在曲库确认</small>
         </span>
         <button
           type="button"

@@ -39,7 +39,7 @@
   const tabs = [
     { id: 'site', label: '站点', icon: Disc3 },
     { id: 'sources', label: '音乐源', icon: Radio },
-    { id: 'playlists', label: '歌单', icon: LibraryBig },
+    { id: 'playlists', label: '歌单与专辑', icon: LibraryBig },
     { id: 'local', label: '本地音乐', icon: Music4 },
     { id: 'analytics', label: '统计', icon: BarChart3 },
     { id: 'advanced', label: '高级', icon: SlidersHorizontal },

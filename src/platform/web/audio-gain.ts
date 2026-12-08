@@ -70,6 +70,7 @@ export function createAudioGain() {
     outgoing: AudioChannel,
     incoming: AudioChannel,
     mixDurationMs?: number,
+    onGains?: (gains: ReturnType<typeof equalPowerGains>) => void,
   ): Promise<boolean> {
     return animateGain(
       [outgoing, incoming],
@@ -78,6 +79,7 @@ export function createAudioGain() {
           mixDurationMs === undefined ? crossfadeGains(progress) : equalPowerGains(progress)
         outgoing.setGain(gains.outgoing)
         incoming.setGain(gains.incoming)
+        onGains?.(gains)
       },
       mixDurationMs ?? CROSSFADE_DURATION_MS,
       mixDurationMs !== undefined,

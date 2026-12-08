@@ -1,6 +1,7 @@
-import { onBeforeUnmount, readonly, shallowRef, watch, type Ref } from 'vue'
+import { continuousBufferedSeconds } from './audio-buffer'
+import { onBeforeUnmount, readonly, shallowRef, watch, type WatchSource, type Ref } from 'vue'
 import type { AudioChannel } from '../../core/audio/backend'
-import type { AudioPreloadDebug } from '../../core/analysis/player-debug'
+import type { AudioPreloadDebug, PlaybackDebug, DebugTab } from '../../core/analysis/player-debug'
 import type { BeatTimeRange } from '../../core/analysis/beat-timeline'
 import type { Track } from '../../core/types'
 
@@ -23,6 +24,12 @@ const MEDIA_EVENTS = [
   'error',
   'pause',
   'playing',
+  'waiting',
+  'seeking',
+  'seeked',
+  'ended',
+  'ratechange',
+  'timeupdate',
 ] as const
 
 function bufferedRanges(audio: HTMLAudioElement): BeatTimeRange[] {
@@ -40,6 +47,50 @@ function bufferedRanges(audio: HTMLAudioElement): BeatTimeRange[] {
     // Diagnostics must never interrupt a channel rotation or playback.
   }
   return ranges
+}
+
+export function readPlaybackChannel(
+  channel: AudioChannel,
+  audio: HTMLAudioElement,
+  state: {
+    track: Track | null
+    following: boolean
+    retrying: boolean
+    localPlaying: boolean
+    pcm: boolean
+    waiting: boolean
+  },
+) {
+  function phase(): PlaybackDebug['phase'] {
+    if (!state.track) return 'idle'
+    if (state.following) return 'following'
+    if (state.retrying) return 'retrying'
+    if (audio.error) return 'failed'
+    if (!state.localPlaying) return audio.ended ? 'ended' : 'paused'
+    if (state.pcm) return 'playing'
+    if (audio.seeking) return 'seeking'
+    if (audio.ended) return 'ended'
+    if (state.waiting) return 'waiting'
+    if (audio.paused || audio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return 'starting'
+    return 'playing'
+  }
+  let bufferedAhead: number | null = null
+  try {
+    const buffered = audio.buffered
+    if (channel.source() && buffered.length)
+      bufferedAhead = continuousBufferedSeconds(buffered, audio.currentTime)
+  } catch {
+    // A channel rotation can invalidate live ranges during a diagnostic read.
+  }
+  return {
+    phase: phase(),
+    title: state.track?.title ?? null,
+    channelId: channel.id,
+    bufferedAhead,
+    readyState: audio.readyState,
+    rate: audio.playbackRate,
+    pcm: state.pcm,
+  }
 }
 
 function snapshot(slot: DebugAudioSlot): AudioPreloadDebug {
@@ -86,8 +137,12 @@ export function useAudioPreloadDebug(options: {
   enabled: Readonly<Ref<boolean>>
   getSlots: () => readonly DebugAudioSlot[]
   getElements: () => readonly HTMLAudioElement[]
+  tab?: Readonly<Ref<DebugTab>>
+  watchSources?: WatchSource[]
+  readPlayback?: () => PlaybackDebug
 }) {
   const state = shallowRef<readonly AudioPreloadDebug[]>([])
+  const playback = shallowRef<PlaybackDebug | null>(null)
   const observed = new Set<HTMLAudioElement>()
   let timer: ReturnType<typeof setTimeout> | null = null
   let lastRead = -Infinity
@@ -116,7 +171,10 @@ export function useAudioPreloadDebug(options: {
     cancelPending()
     if (disposed || !options.enabled.value || document.hidden) return
     synchronizeElements()
-    state.value = options.getSlots().map(snapshot)
+    state.value =
+      !options.tab || options.tab.value === 'preload' ? options.getSlots().map(snapshot) : []
+    playback.value =
+      !options.tab || options.tab.value === 'playback' ? (options.readPlayback?.() ?? null) : null
     lastRead = performance.now()
   }
 
@@ -143,12 +201,17 @@ export function useAudioPreloadDebug(options: {
 
   watch(
     options.enabled,
-    (enabled) => {
+    (enabled, _, onCleanup) => {
       detach()
       if (enabled) {
+        if (options.tab) onCleanup(watch(options.tab, read, { flush: 'sync' }))
+        if (options.watchSources) onCleanup(watch(options.watchSources, refresh, { flush: 'post' }))
         document.addEventListener('visibilitychange', visibilityChanged)
         read()
-      } else state.value = []
+      } else {
+        state.value = []
+        playback.value = null
+      }
     },
     { immediate: true, flush: 'sync' },
   )
@@ -158,5 +221,5 @@ export function useAudioPreloadDebug(options: {
     detach()
   })
 
-  return { state: readonly(state), refresh }
+  return { state: readonly(state), playback: readonly(playback), refresh }
 }

@@ -1,3 +1,5 @@
+import type { MusicConfig } from '../shared/music-config'
+
 export interface GeneratePublicConfigOptions {
   configPath?: string
   targetPath?: string
@@ -15,6 +17,8 @@ export interface GeneratePublicConfigResult {
 export function encryptStoredConfig(plaintext: string, encryptionKey: string): Promise<string>
 
 export function decryptStoredConfig(stored: string, encryptionKey: string): Promise<string>
+
+export function renderPublicConfigModule(config: MusicConfig): Promise<string>
 
 export function generatePublicConfig(
   options?: GeneratePublicConfigOptions,

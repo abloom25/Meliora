@@ -34,6 +34,7 @@
   import type {
     LyricAvailability,
     LyricLine,
+    LyricWord,
     LyricStatus,
     LyricsSnapshot,
     Track,
@@ -94,10 +95,25 @@
   const rawLines = shallowRef<LyricLine[]>([])
   const rawLinesTrackId = ref<string | null>(null)
   const renderedIndices = shallowRef<readonly number[]>([])
+  function prepareWords(words: LyricWord[]) {
+    return words.map((word) => {
+      const characters = lyricWordCharacters(word)
+      const unbroken =
+        !!characters && /^[\p{Script=Latin}\p{Number}\p{Mark}\p{Punctuation}]+$/u.test(word.text)
+      return { word, characters, unbroken }
+    })
+  }
+  const wordsByRow = new WeakMap<LyricWord[], ReturnType<typeof prepareWords>>()
   const renderedLines = computed(() =>
     renderedIndices.value.flatMap((index) => {
       const line = displayedLines.value[index]
-      return line ? [{ index, line }] : []
+      if (!line) return []
+      let words = line.words && wordsByRow.get(line.words)
+      if (!words && line.words) {
+        words = prepareWords(line.words)
+        wordsByRow.set(line.words, words)
+      }
+      return [{ index, line, words }]
     }),
   )
   let estimatedLineHeight = 40
@@ -253,44 +269,35 @@
   const waitingTimeline = computed(() => createLyricWaitingTimeline(lines.value))
   const backgroundFlags = computed(() => lines.value.map((line) => Boolean(line.background)))
   const activeSet = computed(() => new Set(scene.value.highlighted))
-  const wordCharacters = computed(() =>
-    displayedLines.value.map((line) => line.words?.map(lyricWordCharacters) ?? []),
-  )
   const lineBreaks = shallowRef<ReadonlyMap<number, readonly number[]>>(new Map())
 
   function balanceMountedLines(): boolean {
     const content = lyricsContent.value
-    if (!content || content.clientWidth <= 0) return false
+    if (!content) return false
+    const width = content.clientWidth
+    if (width <= 0) return false
     const limit =
       Number.parseFloat(getComputedStyle(content).getPropertyValue('--lyric-line-limit')) || 900
-    const available = Math.min(limit, content.clientWidth)
+    const available = Math.min(limit, width)
     const next = new Map<number, readonly number[]>()
     let changed = false
     for (const element of lineElements()) {
       const index = Number(element.dataset.lyricIndex)
       const words = displayedLines.value[index]?.words
-      if (!words?.length) continue
-      const breaks = lineMeasurer.measure(
-        Array.from(element.querySelectorAll<HTMLElement>('.lyric-word')),
-        words,
-        available,
-      )
+      if (!words || words.length < 2) continue
+      const nodes = element.querySelectorAll<HTMLElement>('.lyric-word')
+      const first = nodes[0]
+      const last = nodes[nodes.length - 1]
+      // Inline words already on one visual line need no width or font measurements.
+      const singleLine =
+        first && last && first.offsetHeight > 0 && first.offsetTop === last.offsetTop
+      const breaks = singleLine ? [] : lineMeasurer.measure(Array.from(nodes), words, available)
       next.set(index, breaks)
       if (breaks.join(',') !== (lineBreaks.value.get(index) ?? []).join(',')) changed = true
     }
     if (changed) lineBreaks.value = next
     return changed
   }
-  // 英文长音里的字母只是动画节点，不能因此成为新的换行点。
-  // 中文和含空格的短句仍保留原来的自然断行规则。
-  const unbrokenWords = computed(() =>
-    displayedLines.value.map(
-      (line) =>
-        line.words?.map((word) =>
-          /^(?:\p{Script=Latin}|\p{Number}|\p{Mark}|\p{Punctuation})+$/u.test(word.text),
-        ) ?? [],
-    ),
-  )
   const completedSet = computed(
     () =>
       new Set(
@@ -713,17 +720,22 @@
 
   function handlePlaybackChange(): void {
     if (!props.active || document.hidden) return
+    // 换轨会先更新队列，再由 Vue 切换歌词。此时旧歌词不能按新歌的零点重新排版。
+    if (rawLinesTrackId.value !== currentTrack.value?.id) return
     const playback = readPlaybackState()
     const previous = previousPlayback?.state
-    // Buffering can publish several native events for one stationary seek target.
     if (
-      playback.seeking &&
-      previous?.seeking &&
-      playback.timeSeconds === previous.timeSeconds &&
+      previous &&
+      playback.seeking === previous.seeking &&
       playback.playing === previous.playing &&
       playback.playbackRate === previous.playbackRate
-    )
-      return
+    ) {
+      const advance = playback.timeSeconds - previous.timeSeconds
+      if (playback.seeking && advance === 0) return
+      // 已排队的动画帧会读取最新媒体时间；原生事件无需在同一帧内再绘制一次。
+      if (renderFrame && playback.playing && !playback.seeking && advance >= 0 && advance < 0.05)
+        return
+    }
     stopRenderLoop()
     renderOnce(false, playback)
     startRenderLoop(playback)
@@ -1407,7 +1419,7 @@
           </Transition>
           <div ref="lyricsContent" class="lyrics-content">
             <button
-              v-for="{ line, index } in renderedLines"
+              v-for="{ line, index, words } in renderedLines"
               :key="`${index}-${line.text}`"
               :data-lyric-index="index"
               :aria-label="`${index + 1} / ${displayedLines.length} ${[line.text, line.roman, line.translation].filter(Boolean).join(' ')}`"
@@ -1435,21 +1447,22 @@
               @keyup.space.prevent
             >
               <span class="lyric-original">
-                <template v-if="line.words?.length">
-                  <template v-for="(word, wordIndex) in line.words" :key="wordIndex">
+                <template v-if="words?.length">
+                  <template
+                    v-for="({ word, characters, unbroken }, wordIndex) in words"
+                    :key="wordIndex"
+                  >
                     <br v-if="lineBreaks.get(index)?.includes(wordIndex)" />
                     <span
                       class="lyric-word"
                       :class="{
-                        emphasized: Boolean(wordCharacters[index]?.[wordIndex]),
-                        unbroken:
-                          Boolean(wordCharacters[index]?.[wordIndex]) &&
-                          unbrokenWords[index]?.[wordIndex],
+                        emphasized: Boolean(characters),
+                        unbroken,
                       }"
                     >
-                      <template v-if="wordCharacters[index]?.[wordIndex]">
+                      <template v-if="characters">
                         <span
-                          v-for="(character, characterIndex) in wordCharacters[index]?.[wordIndex]"
+                          v-for="(character, characterIndex) in characters"
                           :key="characterIndex"
                           class="lyric-char"
                           >{{ character }}</span

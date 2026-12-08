@@ -46,6 +46,21 @@ describe('useSleepTimer', () => {
     expect(timer.sleepTimerRemaining.value).toBe(0)
   })
 
+  it('makes minute and playback-boundary timers mutually exclusive', () => {
+    const { timer, onPause, wrapper } = mountSleepTimer()
+    timer.setSleepTimer(15)
+    timer.setSleepBoundary('album')
+    vi.advanceTimersByTime(16 * 60000)
+    expect(onPause).not.toHaveBeenCalled()
+    expect(timer.sleepTimerMinutes.value).toBe(0)
+    timer.setSleepTimer(30)
+    expect(timer.sleepBoundary.value).toBeNull()
+    timer.setSleepBoundary('track')
+    timer.setSleepBoundary(null)
+    expect(timer.sleepTimerRemaining.value).toBe(0)
+    wrapper.unmount()
+  })
+
   it('stops immediately on visibilitychange when the deadline passed while throttled in background', () => {
     setDocumentHidden(false)
     const { timer, onPause, onShowNotice } = mountSleepTimer()

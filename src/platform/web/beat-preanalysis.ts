@@ -20,24 +20,27 @@ import {
 } from '../../core/analysis/beat-checkpoint'
 import { beatThisWindows } from '../../core/analysis/beat-this-prediction'
 import { BEAT_THIS_FPS } from '../../core/analysis/beat-this-features'
-import { httpFetch, type HttpFetcher } from '../../services/http'
+import { abortError, cancellable } from './abortable-task'
+import {
+  decodeAudioSource,
+  readAudio,
+  FETCH_TIMEOUT_MS,
+  MAX_AUDIO_BYTES,
+  type AudioDecoder,
+  type AudioReadOptions,
+} from './audio-source'
 import { readBeatThisModel } from './useBeatThisModels'
-import { createBeatAudioCache, type BeatAudioCache, type BeatAudioData } from './beat-audio-cache'
+import { sharedAudioCache, type BeatAudioCache, type BeatAudioData } from './beat-audio-cache'
 import { acquireBeatModelSession, type BeatWorkerLease } from './beat-worker-pool'
 import { beatResultCache, BEAT_RESULT_VERSION, type BeatResultStore } from './beat-result-cache'
 import { validPersistentCheckpoint } from '../../core/analysis/beat-result-cache'
+import { measureMixSilence, type MixSilence } from '../../core/audio/smart-mix'
 
-const FETCH_TIMEOUT_MS = 120_000
-const DECODE_TIMEOUT_MS = 45_000
 const ANALYSIS_TIMEOUT_MS = 120_000
 const MODEL_ANALYSIS_TIMEOUT_MS = 600_000
-const MAX_AUDIO_BYTES = 64 * 1024 * 1024
 const MAX_DURATION_SECONDS = 10 * 60
 const MAX_PCM_SAMPLES = 64 * 1024 * 1024
 const COPY_CHUNK_SAMPLES = 262144
-type AudioDecoder = (encoded: ArrayBuffer) => Promise<AudioBuffer>
-const decoderQueues = new WeakMap<AudioDecoder, Promise<void>>()
-const sharedAudioCache = createBeatAudioCache()
 let audioSequence = 0
 const audioNamespace = Math.random().toString(36).slice(2)
 const persistenceContexts = new Map<
@@ -56,23 +59,6 @@ export function persistKnownBeatCheckpoint(
     void context.store.set(context.key, trackKey, checkpoint, context.generation).catch(() => {})
 }
 
-export function protectBeatAudioSource(source: string | null): void {
-  sharedAudioCache.protectPcm(source)
-}
-
-/** Resident buffers only; excludes the current worker, model and browser media buffers. */
-export function readBeatAudioCacheUsage(): Pick<
-  BeatAudioCache,
-  'pcmBytes' | 'encodedBytes' | 'pcmEntries' | 'encodedEntries'
-> {
-  return {
-    pcmBytes: sharedAudioCache.pcmBytes,
-    encodedBytes: sharedAudioCache.encodedBytes,
-    pcmEntries: sharedAudioCache.pcmEntries,
-    encodedEntries: sharedAudioCache.encodedEntries,
-  }
-}
-
 export type BeatTimelineBuilder = (
   source: string,
   signal: AbortSignal,
@@ -80,8 +66,8 @@ export type BeatTimelineBuilder = (
   dependencies?: BeatPreanalysisDependencies,
 ) => Promise<BeatTimeline>
 
-export interface BeatPreanalysisDependencies {
-  onDecodedAudio?: (audio: BeatAudioData) => void
+export interface BeatPreanalysisDependencies extends AudioReadOptions {
+  onMixSilence?: (cues: MixSilence) => void
   persistent?: { trackKey: string; eligible: () => boolean }
   resultCache?: BeatResultStore
   /** Read from the active media element before requesting a full-file decode. */
@@ -105,17 +91,10 @@ export interface BeatPreanalysisDependencies {
   /** Retarget pending windows without reloading audio, the model, or completed results. */
   subscribePriority?: (listener: (playback: BeatPlaybackState) => void) => () => void
   readModel?: (id: BeatThisModelId, signal: AbortSignal) => Promise<BeatThisModelAssets>
-  fetcher?: HttpFetcher
   decode?: AudioDecoder
   createWorker?: () => Worker
-  fetchTimeoutMs?: number
   decodeTimeoutMs?: number
   analysisTimeoutMs?: number
-  maxAudioBytes?: number
-}
-
-function abortError(): DOMException {
-  return new DOMException('Aborted', 'AbortError')
 }
 
 async function fingerprint(encoded: ArrayBuffer): Promise<string | null> {
@@ -127,164 +106,6 @@ async function fingerprint(encoded: ArrayBuffer): Promise<string | null> {
   } catch {
     return null
   }
-}
-
-/** Native decoding cannot be interrupted, so detach its late result after cancellation. */
-function cancellable<T>(
-  task: () => Promise<T>,
-  signal: AbortSignal,
-  timeoutMs: number,
-  timeoutMessage: string,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(abortError())
-      return
-    }
-    let settled = false
-    const finish = (action: () => void): void => {
-      if (settled) return
-      settled = true
-      window.clearTimeout(timer)
-      signal.removeEventListener('abort', abort)
-      action()
-    }
-    const abort = (): void => finish(() => reject(abortError()))
-    const timer = window.setTimeout(
-      () => finish(() => reject(new Error(timeoutMessage))),
-      timeoutMs,
-    )
-    signal.addEventListener('abort', abort, { once: true })
-    Promise.resolve()
-      .then(() => {
-        signal.throwIfAborted()
-        return task()
-      })
-      .then(
-        (value) => finish(() => resolve(value)),
-        (error: unknown) => finish(() => reject(error)),
-      )
-  })
-}
-
-async function readAudio(
-  source: string,
-  signal: AbortSignal,
-  onProgress: (progress: number) => void,
-  dependencies: BeatPreanalysisDependencies,
-): Promise<ArrayBuffer> {
-  const controller = new AbortController()
-  const abort = (): void => controller.abort()
-  signal.addEventListener('abort', abort, { once: true })
-  if (signal.aborted) abort()
-  const maximum = dependencies.maxAudioBytes ?? MAX_AUDIO_BYTES
-  let timedOut = false
-  const timer = window.setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, dependencies.fetchTimeoutMs ?? FETCH_TIMEOUT_MS)
-  try {
-    controller.signal.throwIfAborted()
-    const response = await (dependencies.fetcher ?? httpFetch)(source, {
-      signal: controller.signal,
-      cache: 'default',
-      // CORS-safelisted header also tells our SW to leave large audio bodies alone.
-      headers: { Accept: 'audio/*' },
-    })
-    if (!response.ok || response.status === 206)
-      throw new Error('无法完整读取这首歌曲，暂时无法构建高亮')
-    const contentType = response.headers.get('content-type') ?? ''
-    if (/text\/html|application\/(?:json|vnd\.apple\.mpegurl)|mpegurl/i.test(contentType))
-      throw new Error('这个音源不提供完整音频文件，暂时无法构建高亮')
-    const declaredSize = Number(response.headers.get('content-length'))
-    if (declaredSize > maximum) throw new Error('这首歌曲文件较大，已跳过高亮构建')
-    if (!response.body) {
-      const data = await response.arrayBuffer()
-      controller.signal.throwIfAborted()
-      if (!data.byteLength || data.byteLength > maximum)
-        throw new Error('这首歌曲文件大小不适合构建高亮')
-      onProgress(1)
-      return data
-    }
-    const reader = response.body.getReader()
-    const chunks: Uint8Array<ArrayBuffer>[] = []
-    let received = 0
-    try {
-      for (;;) {
-        controller.signal.throwIfAborted()
-        const { done, value } = await reader.read()
-        if (done) break
-        received += value.byteLength
-        if (received > maximum) throw new Error('这首歌曲文件较大，已跳过高亮构建')
-        chunks.push(value)
-        onProgress(declaredSize > 0 ? Math.min(1, received / declaredSize) : 0)
-      }
-    } finally {
-      await reader.cancel().catch(() => {})
-      reader.releaseLock()
-    }
-    controller.signal.throwIfAborted()
-    if (!received) throw new Error('音频文件为空，暂时无法构建高亮')
-    const encoded = new Uint8Array(received)
-    let offset = 0
-    for (const chunk of chunks) {
-      encoded.set(chunk, offset)
-      offset += chunk.length
-    }
-    onProgress(1)
-    return encoded.buffer
-  } catch (error) {
-    if (signal.aborted) throw abortError()
-    if (timedOut) throw new Error('读取音频超时，可稍后重新构建高亮', { cause: error })
-    if (error instanceof TypeError)
-      throw new Error('当前音源不允许读取音频或网络中断，播放不受影响', { cause: error })
-    throw error
-  } finally {
-    window.clearTimeout(timer)
-    signal.removeEventListener('abort', abort)
-    controller.abort()
-  }
-}
-
-function decodeAudio(encoded: ArrayBuffer): Promise<AudioBuffer> {
-  if (typeof OfflineAudioContext === 'undefined')
-    throw new Error('此浏览器无法预分析音频，播放不受影响')
-  // This context only decodes; it never connects to the playback graph or audio hardware.
-  const context = new OfflineAudioContext(1, 1, 48000)
-  return context.decodeAudioData(encoded)
-}
-
-function decodeSerially(
-  encoded: ArrayBuffer,
-  signal: AbortSignal,
-  decoder: AudioDecoder,
-): Promise<AudioBuffer> {
-  // A cancelled native decode still owns its PCM allocation until it settles.
-  // Queue behind that actual work, never behind the caller's abort/timeout race.
-  let pendingData: ArrayBuffer | null = encoded
-  const release = (): void => {
-    pendingData = null
-  }
-  signal.addEventListener('abort', release, { once: true })
-  if (signal.aborted) release()
-  const previous = decoderQueues.get(decoder) ?? Promise.resolve()
-  const work = previous.then(() => {
-    signal.throwIfAborted()
-    if (!pendingData) throw abortError()
-    const data = pendingData
-    pendingData = null
-    return decoder(data)
-  })
-  const tail = work.then(
-    () => undefined,
-    () => undefined,
-  )
-  decoderQueues.set(decoder, tail)
-  void tail.then(() => {
-    signal.removeEventListener('abort', release)
-    if (decoderQueues.get(decoder) === tail) decoderQueues.delete(decoder)
-  })
-  return work
 }
 
 async function copyChannels(
@@ -543,26 +364,13 @@ async function decodeChannels(
   signal: AbortSignal,
   dependencies: BeatPreanalysisDependencies,
 ): Promise<BeatAudioData> {
-  const decodeController = new AbortController()
-  const abort = (): void => decodeController.abort()
-  signal.addEventListener('abort', abort, { once: true })
-  if (signal.aborted) abort()
   let audio: AudioBuffer
   try {
-    audio = await cancellable(
-      () => decodeSerially(encoded, decodeController.signal, dependencies.decode ?? decodeAudio),
-      decodeController.signal,
-      dependencies.decodeTimeoutMs ?? DECODE_TIMEOUT_MS,
-      '音频解码超时，可稍后重新构建高亮',
-    )
+    audio = await decodeAudioSource(encoded, signal, dependencies)
   } catch (error) {
     if (signal.aborted) throw abortError()
     if (error instanceof Error && /浏览器|超时/.test(error.message)) throw error
     throw new Error('这首歌曲无法解码，暂时无法构建高亮', { cause: error })
-  } finally {
-    signal.removeEventListener('abort', abort)
-    // Timed-out queued jobs must not start a native decode later.
-    decodeController.abort()
   }
   signal.throwIfAborted()
   const channels = await copyChannels(audio, signal)
@@ -744,12 +552,12 @@ export async function buildBeatTimeline(
             preparation.signal,
             (progress) => update('fetching', progress),
             dependencies,
+            audioCache,
           )
         } finally {
           preparationMetrics.fetchMs = performance.now() - fetchStarted
         }
         preparation.signal.throwIfAborted()
-        audioCache.putEncoded(source, encoded)
       }
       preparationMetrics.encodedBytes = encoded.byteLength
       // decodeAudioData may detach its input. Verify the exact complete bytes first.
@@ -849,7 +657,23 @@ export async function buildBeatTimeline(
       availableSeconds / saved.timeline.durationSeconds,
     )
   }
-  const returnCached = (saved: BeatAnalysisCheckpoint): BeatTimeline => {
+  const returnCached = async (saved: BeatAnalysisCheckpoint): Promise<BeatTimeline> => {
+    // Older checkpoints have beats but no trim points. Reuse their beats and only
+    // read PCM if smart mixing actually needs the missing cues.
+    if (dependencies.onMixSilence && !saved.mixSilence?.edgePower) {
+      try {
+        await decodeSource()
+        preparation.signal.throwIfAborted()
+        saved.mixSilence = measureMixSilence(audio!.channels, audio!.sampleRate)
+        if (persistent && persistenceKey && canRestore())
+          void resultCache
+            .set(persistenceKey, persistent.trackKey, saved, persistenceGeneration)
+            .catch(() => {})
+      } catch {
+        preparation.signal.throwIfAborted()
+      }
+    }
+    if (saved.mixSilence) dependencies.onMixSilence?.(saved.mixSilence)
     preparation.signal.throwIfAborted()
     dependencies.onMetrics?.({
       initializationMs: 0,
@@ -868,7 +692,7 @@ export async function buildBeatTimeline(
     if (checkpoint && matchesCache(checkpoint, false)) {
       registerPersistence()
       publishCached(checkpoint, 'memory')
-      if (enoughCoverage(checkpoint)) return returnCached(checkpoint)
+      if (enoughCoverage(checkpoint)) return await returnCached(checkpoint)
     } else checkpoint = undefined
 
     if (!checkpoint && persistent && canRestore()) {
@@ -894,7 +718,7 @@ export async function buildBeatTimeline(
           checkpoint = restored
           restoredFromDisk = true
           publishCached(restored, 'persistent')
-          if (canRestore() && enoughCoverage(restored)) return returnCached(restored)
+          if (canRestore() && enoughCoverage(restored)) return await returnCached(restored)
         }
       }
     }
@@ -945,7 +769,6 @@ export async function buildBeatTimeline(
     })
     preparation.signal.throwIfAborted()
     const { channels, sampleRate } = audio!
-    dependencies.onDecodedAudio?.(audio!)
     durationSeconds = channels[0]!.length / sampleRate
     if (checkpoint && (!matchesAudio(checkpoint) || (restoredFromDisk && !canRestore()))) {
       checkpoint = undefined
@@ -968,6 +791,10 @@ export async function buildBeatTimeline(
       publishPartial(empty.timeline)
     }
     update('analysing')
+    const mixSilence = checkpoint?.mixSilence?.edgePower
+      ? checkpoint.mixSilence
+      : measureMixSilence(channels, sampleRate)
+    dependencies.onMixSilence?.(mixSilence)
     return await analyse(
       channels,
       sampleRate,
@@ -981,6 +808,7 @@ export async function buildBeatTimeline(
         checkpoint,
         onMetrics: (metrics) => dependencies.onMetrics?.({ ...metrics, ...preparationMetrics }),
         onCheckpoint: (next) => {
+          next.mixSilence = mixSilence
           dependencies.onCheckpoint?.(next)
           if (persistenceKey && persistent && canRestore() && !preparation.signal.aborted)
             void resultCache

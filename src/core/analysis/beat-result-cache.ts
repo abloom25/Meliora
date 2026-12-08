@@ -30,6 +30,27 @@ export function validPersistentCheckpoint(value: unknown): value is BeatAnalysis
   try {
     const checkpoint = value as BeatAnalysisCheckpoint
     const signature = checkpoint.signature
+    const edges = checkpoint.mixSilence?.edgePower
+    if (
+      edges !== undefined &&
+      ((edges.step !== undefined && edges.step !== 0.05) ||
+        ![edges.head, edges.tail].every(
+          (values) =>
+            Array.isArray(values) &&
+            values.length <= (edges.step === 0.05 ? 140 : 70) &&
+            values.every((value) => Number.isFinite(value) && value >= 0),
+        ))
+    )
+      return false
+    if (
+      checkpoint.mixSilence &&
+      ![
+        checkpoint.mixSilence.leading,
+        checkpoint.mixSilence.trailing,
+        checkpoint.mixSilence.fadeTail ?? 0,
+      ].every((value) => Number.isFinite(value) && value >= 0)
+    )
+      return false
     if (
       !Number.isFinite(signature.sampleRate) ||
       signature.sampleRate < 8000 ||

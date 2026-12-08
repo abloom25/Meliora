@@ -7,6 +7,7 @@ import { metingMusicAdapter } from './music-adapters/meting'
 import type { MusicProviderAdapter } from './music-adapters/types'
 import {
   MUSIC_SOURCE_KINDS,
+  collectionKey,
   isMusicSourceEnabled,
   musicSourceEntries,
 } from '../../shared/music-sources'
@@ -14,6 +15,7 @@ import { deduplicateTracks, mergeTrackShareAliases, trackIdentity } from '../cor
 
 export interface LibraryPlaylist {
   id: string
+  type?: 'album'
   label: string
   platform: string
   cover?: string
@@ -95,11 +97,14 @@ function createConfiguredSources(
     const configured = entries.map((entry) => {
       if (kind.entriesKey !== 'playlists')
         return createConfiguredSource(adapter, entry as never, group)
-      const { server, playlistId, name, cover } = entry as MetingPlaylistConfig
+      const item = entry as MetingPlaylistConfig
+      const { server, playlistId, name, cover } = item
+      const platform = server === 'netease' ? '网易云音乐' : 'QQ 音乐'
       return createConfiguredSource(adapter, entry as never, {
-        id: `${server}:${playlistId}`,
-        label: name?.trim() || `歌单 ${playlistId}`,
-        platform: server === 'netease' ? '网易云音乐' : 'QQ 音乐',
+        id: collectionKey(item),
+        ...(item.type === 'album' ? { type: item.type } : {}),
+        label: name?.trim() || `${item.type === 'album' ? '专辑' : '歌单'} ${playlistId}`,
+        platform: item.type === 'album' ? platform + ' · 专辑' : platform,
         cover: cover?.trim() || undefined,
       })
     })
@@ -171,6 +176,10 @@ function collectResults(
     }
     const playlist = sources[index]!.playlist
     const group = groups.get(playlist.id) ?? { ...playlist, keys: new Set<string>() }
+    if (playlist.type === 'album' && result.value[0]?.album) {
+      group.label = result.value[0].album
+      group.cover = result.value[0].cover || group.cover
+    }
     groups.set(playlist.id, group)
     for (const track of result.value) {
       group.keys.add(trackIdentity(track))

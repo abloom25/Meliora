@@ -58,6 +58,7 @@ describe('player library lifecycle', () => {
     const a = { id: 'a', label: 'A', platform: '网易云音乐', trackKeys: [trackIdentity(track)] }
     const b = {
       id: 'b',
+      type: 'album' as const,
       label: 'B',
       platform: 'QQ 音乐',
       trackKeys: [trackIdentity(other), trackIdentity(track)],
@@ -69,6 +70,8 @@ describe('player library lifecycle', () => {
     })
     const { library, wrapper } = setup()
     await library.loadTracks()
+    expect(library.isAlbumSuccessor(other, track)).toBe(true)
+    expect(library.isAlbumSuccessor(track, other)).toBe(false)
     expect(library.selectedPlaylistId.value).toBe('a')
     expect(library.filteredTracks.value).toEqual([track])
     const all = library.playlists.value[0]!
@@ -91,6 +94,7 @@ describe('player library lifecycle', () => {
     })
     await library.loadTracks()
     expect(library.selectedPlaylistId.value).toBe('a')
+    expect(library.isAlbumSuccessor(other, track)).toBe(false)
     expect(library.filteredTracks.value).toEqual([])
     wrapper.unmount()
   })
@@ -246,6 +250,32 @@ describe('player library lifecycle', () => {
     },
   )
 
+  it.each(['2.125', '0', 'NaN'])(
+    'opens a validated shared excerpt or falls back to its starting time: %s',
+    async (end) => {
+      vi.mocked(loadConfiguredTracks).mockResolvedValue({
+        tracks: [track],
+        playlists: [],
+        failedSources: 0,
+      })
+      const open = vi.fn()
+      const { library, wrapper } = setup(open)
+      window.history.replaceState(
+        null,
+        '',
+        `/?share=${createTrackShareId(track)}&t=1.25&end=${end}&keep=1`,
+      )
+      try {
+        await library.loadTracks()
+        if (end === '2.125')
+          expect(open).toHaveBeenCalledExactlyOnceWith(track, 1.25, { start: 1.25, end: 2.125 })
+        else expect(open).toHaveBeenCalledExactlyOnceWith(track, 1.25)
+        expect(window.location.search).toBe('?keep=1')
+      } finally {
+        wrapper.unmount()
+      }
+    },
+  )
   it('never treats a timestamp without a shared song as a seek request', async () => {
     vi.mocked(loadConfiguredTracks).mockResolvedValue({
       tracks: [track],

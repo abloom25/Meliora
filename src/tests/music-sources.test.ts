@@ -141,7 +141,7 @@ describe('admin source toggles', () => {
     for (const [index, kind] of MUSIC_SOURCE_KINDS.entries()) {
       expect(rows[index]!.text()).toContain(kind.label)
     }
-    expect(wrapper.text()).toContain('已配置 1 个歌单')
+    expect(wrapper.text()).toContain('已配置 1 项')
     expect(wrapper.text()).toContain('已配置 1 首歌曲')
     wrapper.unmount()
   })
