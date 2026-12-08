@@ -1,38 +1,30 @@
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import type { SleepBoundary } from '../core/types'
 
 export interface UseSleepTimerOptions {
+  activeBoundary: Ref<SleepBoundary | null>
+  setActiveBoundary: (mode: SleepBoundary | null) => void
   onPause: () => void
   onShowNotice: (msg: string) => void
 }
 
-const sleepTimerOptions = [0, 15, 30, 45, 60, 90] as const
-
 export function useSleepTimer(options: UseSleepTimerOptions) {
-  const { onPause, onShowNotice } = options
+  const { activeBoundary, setActiveBoundary, onPause, onShowNotice } = options
 
   const sleepTimerMinutes = ref(0)
-  const sleepBoundary = ref<SleepBoundary | null>(null)
+  // 倒计时期间只记录选择。到点后才交给播放器，前面的歌曲仍正常续播。
+  const pendingBoundary = ref<SleepBoundary | null>(null)
+  const sleepBoundary = computed(() =>
+    sleepTimerMinutes.value ? pendingBoundary.value : activeBoundary.value,
+  )
   const sleepTimerRemaining = ref(0)
-  const sleepTimerDraftMinutes = ref<number | null>(null)
-  const sleepTimerDragging = ref(false)
 
   let sleepTimerId = 0
   let sleepTimerEndsAt = 0
 
-  const sleepTimerDisplayMinutes = computed(
-    () =>
-      sleepTimerDraftMinutes.value ??
-      (sleepTimerMinutes.value ? sleepTimerRemaining.value / 60 : 0),
-  )
-
-  const sleepTimerProgress = computed(() =>
-    Math.max(0, Math.min(100, (sleepTimerDisplayMinutes.value / 90) * 100)),
-  )
-
   function formatSleepTimerRemaining(seconds: number) {
     if (seconds <= 0) return '关闭'
-    return `${Math.ceil(seconds / 60)} 分钟后停止播放`
+    return `倒计时剩余 ${Math.ceil(seconds / 60)} 分钟`
   }
 
   function clearSleepTimer() {
@@ -40,6 +32,8 @@ export function useSleepTimer(options: UseSleepTimerOptions) {
     sleepTimerId = 0
     sleepTimerEndsAt = 0
     sleepTimerRemaining.value = 0
+    sleepTimerMinutes.value = 0
+    pendingBoundary.value = null
   }
 
   function tickSleepTimer() {
@@ -47,10 +41,15 @@ export function useSleepTimer(options: UseSleepTimerOptions) {
     const remaining = Math.max(0, Math.ceil((sleepTimerEndsAt - Date.now()) / 1000))
     sleepTimerRemaining.value = remaining
     if (remaining <= 0) {
+      const mode = pendingBoundary.value
       clearSleepTimer()
-      sleepTimerMinutes.value = 0
-      onPause()
-      onShowNotice('定时关闭已完成')
+      if (mode) {
+        setActiveBoundary(mode)
+        onShowNotice(mode === 'track' ? '时间已到，听完本曲后停止' : '时间已到，听完本专辑后停止')
+      } else {
+        onPause()
+        onShowNotice('定时关闭已完成')
+      }
       return
     }
     sleepTimerId = window.setTimeout(tickSleepTimer, 1000)
@@ -64,61 +63,40 @@ export function useSleepTimer(options: UseSleepTimerOptions) {
   }
 
   function setSleepTimer(minutes: number) {
-    sleepBoundary.value = null
-    sleepTimerMinutes.value = minutes
-    sleepTimerDraftMinutes.value = null
-    sleepTimerDragging.value = false
+    const mode = sleepBoundary.value
     clearSleepTimer()
     if (!minutes) {
-      onShowNotice('定时关闭已关闭')
+      if (activeBoundary.value !== mode) setActiveBoundary(mode)
+      onShowNotice('倒计时已关闭')
       return
     }
+    if (activeBoundary.value) setActiveBoundary(null)
+    pendingBoundary.value = mode
+    sleepTimerMinutes.value = minutes
     sleepTimerEndsAt = Date.now() + minutes * 60 * 1000
     sleepTimerRemaining.value = minutes * 60
-    onShowNotice(`将在 ${minutes} 分钟后停止播放`)
+    onShowNotice(`已设置 ${minutes} 分钟倒计时`)
     tickSleepTimer()
   }
 
-  function snapSleepTimerMinutes(value: number) {
-    return sleepTimerOptions.reduce((closest, option) =>
-      Math.abs(option - value) < Math.abs(closest - value) ? option : closest,
-    )
+  function setSleepBoundary(mode: SleepBoundary | null) {
+    if (sleepTimerMinutes.value) pendingBoundary.value = mode
+    else setActiveBoundary(mode)
   }
 
-  function setSleepBoundary(mode: SleepBoundary | null) {
+  function cancelSleepTimer() {
     clearSleepTimer()
-    sleepTimerMinutes.value = 0
-    sleepTimerDraftMinutes.value = null
-    sleepTimerDragging.value = false
-    sleepBoundary.value = mode
-    onShowNotice(
-      mode === 'album'
-        ? '将在专辑结束时停止'
-        : mode === 'track'
-          ? '将在本曲结束时停止'
-          : '定时关闭已关闭',
-    )
+    if (activeBoundary.value) setActiveBoundary(null)
+    onShowNotice('定时关闭已取消')
   }
   // The playing tab can also arm a boundary while this tab is following it.
   watch(
-    sleepBoundary,
+    activeBoundary,
     (mode) => {
-      if (mode && sleepTimerMinutes.value) {
-        clearSleepTimer()
-        sleepTimerMinutes.value = 0
-      }
+      if (mode && sleepTimerMinutes.value) clearSleepTimer()
     },
     { flush: 'sync' },
   )
-
-  function handleSleepTimerInput(value: number) {
-    sleepTimerDragging.value = true
-    sleepTimerDraftMinutes.value = value
-  }
-
-  function handleSleepTimerChange(value: number) {
-    setSleepTimer(snapSleepTimerMinutes(value))
-  }
 
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibilityChange)
@@ -136,16 +114,8 @@ export function useSleepTimer(options: UseSleepTimerOptions) {
     sleepBoundary,
     setSleepBoundary,
     sleepTimerRemaining,
-    sleepTimerDraftMinutes,
-    sleepTimerDragging,
-    sleepTimerOptions,
-    sleepTimerDisplayMinutes,
-    sleepTimerProgress,
     formatSleepTimerRemaining,
-    clearSleepTimer,
+    cancelSleepTimer,
     setSleepTimer,
-    snapSleepTimerMinutes,
-    handleSleepTimerInput,
-    handleSleepTimerChange,
   }
 }

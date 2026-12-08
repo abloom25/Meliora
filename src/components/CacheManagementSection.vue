@@ -4,6 +4,7 @@
   import type { Track } from '../core/types'
   import { useCacheManagement } from '../composables/useCacheManagement'
   import SettingsSectionHeader from './SettingsSectionHeader.vue'
+  import SettingsLoading from './SettingsLoading.vue'
   import SettingRange from './SettingRange.vue'
   import Collapse from './Collapse.vue'
 
@@ -44,9 +45,7 @@
 <template>
   <section class="settings-section cache-management-section" :aria-busy="loading">
     <SettingsSectionHeader title="缓存管理" />
-    <div v-if="loading" class="cache-loading" role="status" aria-label="正在读取缓存占用">
-      <span /><span /><span />
-    </div>
+    <SettingsLoading v-if="loading" label="正在读取缓存占用" />
     <div v-else class="cache-content">
       <div class="cache-group">
         <SettingsSectionHeader
@@ -300,22 +299,6 @@
   .cache-pagination button {
     padding: 8px;
   }
-  .cache-loading {
-    display: grid;
-    gap: 16px;
-    padding: 10px 14px 20px;
-  }
-  .cache-loading span {
-    height: 34px;
-    border-radius: 8px;
-    background: rgba(255, 255, 255, 0.07);
-    animation: cache-pulse 1.4s ease-in-out infinite alternate;
-  }
-  @keyframes cache-pulse {
-    to {
-      opacity: 0.4;
-    }
-  }
   @media (pointer: coarse) {
     .cache-tracks button {
       flex-basis: 44px;
@@ -326,23 +309,13 @@
     .cache-content {
       padding: 0 12px 12px;
     }
-    .cache-loading {
-      padding: 8px 12px 16px;
-    }
   }
   @media (max-width: 360px), (max-height: 700px) and (max-width: 720px) {
     .cache-content {
       padding: 0 10px 11px;
     }
-    .cache-loading {
-      gap: 12px;
-      padding: 6px 10px 14px;
-    }
   }
   @media (prefers-reduced-motion: reduce) {
-    .cache-loading span {
-      animation: none;
-    }
     .cache-list-toggle svg {
       transition: none;
     }

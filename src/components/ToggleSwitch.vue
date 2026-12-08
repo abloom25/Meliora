@@ -28,7 +28,13 @@
 
   .toggle-switch input {
     position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    margin: 0;
     opacity: 0;
+    cursor: inherit;
   }
 
   .toggle-switch i {
@@ -38,7 +44,6 @@
     flex: 0 0 auto;
     border-radius: 20px;
     background: rgba(255, 255, 255, 0.16);
-    transition: background 0.18s ease;
 
     &::after {
       position: absolute;
@@ -49,7 +54,6 @@
       border-radius: 50%;
       background: #fff;
       content: '';
-      transition: transform 0.18s ease;
     }
   }
 
@@ -64,5 +68,25 @@
 
   .toggle-switch input:checked + i::after {
     transform: translateX(18px);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .toggle-switch i {
+      transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .toggle-switch i::after {
+      transform-origin: left center;
+      transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .toggle-switch input:checked + i::after {
+      transform-origin: right center;
+    }
+    .toggle-switch:active i::after {
+      transform: scaleX(1.16);
+      transition-duration: 100ms;
+    }
+    .toggle-switch:active input:checked + i::after {
+      transform: translateX(18px) scaleX(1.16);
+    }
   }
 </style>

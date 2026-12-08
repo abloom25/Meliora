@@ -1,6 +1,7 @@
 <script setup lang="ts">
   defineProps<{
     message: string
+    messageId?: number
     type?: 'success' | 'error' | 'info'
     position?: 'top' | 'bottom'
   }>()
@@ -10,9 +11,15 @@
 
 <template>
   <Teleport to="body">
-    <Transition name="toast-fade">
+    <Transition
+      name="toast-fade"
+      mode="out-in"
+      appear
+      @before-leave="(el) => el.setAttribute('inert', '')"
+    >
       <div
         v-if="message"
+        :key="messageId ?? message"
         class="app-toast"
         :class="[type || 'info', position || 'top']"
         :role="type === 'error' ? 'alert' : 'status'"
@@ -58,10 +65,12 @@
 
   .app-toast.top {
     top: 68px;
+    --toast-offset: -14px;
   }
 
   .app-toast.bottom {
     bottom: 24px;
+    --toast-offset: 14px;
   }
 
   .app-toast.success {
@@ -78,25 +87,27 @@
     background: rgba(42, 42, 46, 0.46);
   }
 
-  .toast-fade-enter-active,
-  .toast-fade-leave-active {
+  .toast-fade-enter-active {
     transition:
-      opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1),
-      filter 0.3s ease,
-      transform 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+      opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .toast-fade-leave-active {
+    pointer-events: none;
+    transition:
+      opacity 180ms ease-in,
+      transform 180ms ease-in;
   }
 
   .toast-fade-enter-from,
   .toast-fade-leave-to {
     opacity: 0;
-    filter: blur(10px);
-    transform: translate(-50%, -10px) scale(0.98);
+    transform: translate(-50%, var(--toast-offset)) scale(0.97);
   }
 
   .toast-fade-enter-to,
   .toast-fade-leave-from {
     opacity: 1;
-    filter: blur(0);
     transform: translateX(-50%) scale(1);
   }
 </style>

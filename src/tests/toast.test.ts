@@ -11,6 +11,24 @@ describe('Toast accessibility', () => {
     document.body.innerHTML = ''
   })
 
+  it('mounts a new toast for replacements and repeated notifications', async () => {
+    const wrapper = mount(Toast, { props: { message: '已设置倒计时' }, attachTo: document.body })
+    try {
+      const first = queryToast()
+      await wrapper.setProps({ message: '定时关闭已取消' })
+      const replacement = queryToast()
+      expect(replacement?.textContent).toBe('定时关闭已取消')
+      expect(replacement).not.toBe(first)
+      await wrapper.setProps({ messageId: 1 })
+      const repeated = queryToast()
+      await wrapper.setProps({ messageId: 2 })
+      expect(queryToast()).not.toBe(repeated)
+      expect(document.body.querySelectorAll('.app-toast')).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('uses role="alert" with an assertive live region for errors', () => {
     const wrapper = mount(Toast, {
       props: { message: '出错了', type: 'error' },

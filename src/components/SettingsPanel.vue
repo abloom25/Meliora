@@ -116,9 +116,6 @@
     boundary?: SleepBoundary | null
     minutes: number
     remaining: number
-    displayMinutes: number
-    progress: number
-    options: readonly number[]
     formatRemaining: (value: number) => string
   }
 
@@ -214,8 +211,8 @@
 
   const emit = defineEmits<{
     cyclePlayMode: []
-    sleepTimerInput: [value: number]
     sleepTimerChange: [value: number]
+    sleepTimerCancel: []
     sleepBoundary: [mode: SleepBoundary | null]
     playBookmark: [mark: LyricBookmark]
     shareBookmark: [mark: LyricBookmark]
@@ -249,17 +246,20 @@
         >
           <template #icon><SlidersHorizontal :size="17" /></template>
         </SettingSlider>
-        <label class="setting-row">
-          <span
-            ><strong>响度均衡</strong
-            ><small>歌曲模式调低偏响的曲目，专辑模式为同一专辑保留一致增益</small></span
-          >
-          <select v-model="settings.loudnessMode" class="value-button" aria-label="响度均衡">
-            <option value="off">关闭</option>
-            <option value="track">按歌曲</option>
-            <option value="album">按专辑</option>
-          </select>
-        </label>
+        <SettingToggleRow
+          :model-value="settings.loudnessMode !== 'off'"
+          label="响度均衡"
+          description="调低偏响曲目的音量"
+          @update:model-value="settings.loudnessMode = $event ? 'track' : 'off'"
+        />
+        <Collapse :expanded="settings.loudnessMode !== 'off'">
+          <SettingToggleRow
+            :model-value="settings.loudnessMode === 'album'"
+            label="按专辑均衡"
+            description="同一专辑使用相同增益，保留曲目间的音量差异"
+            @update:model-value="settings.loudnessMode = $event ? 'album' : 'track'"
+          />
+        </Collapse>
         <div class="setting-row">
           <span><strong>播放模式</strong><small>顺序 / 随机 / 单曲循环</small></span>
           <button class="value-button" @click="emit('cyclePlayMode')">
@@ -270,13 +270,10 @@
           :boundary="sleepTimer.boundary"
           :minutes="sleepTimer.minutes"
           :remaining="sleepTimer.remaining"
-          :display-minutes="sleepTimer.displayMinutes"
-          :progress="sleepTimer.progress"
-          :options="sleepTimer.options"
           :format-remaining="sleepTimer.formatRemaining"
           @boundary-change="emit('sleepBoundary', $event)"
-          @input="emit('sleepTimerInput', $event)"
           @change="emit('sleepTimerChange', $event)"
+          @cancel="emit('sleepTimerCancel')"
         />
       </section>
       <section class="settings-section">
@@ -676,9 +673,6 @@
 </template>
 
 <style scoped lang="scss">
-  select.value-button {
-    color-scheme: dark;
-  }
   .bookmark-play {
     min-width: 0;
     display: grid;

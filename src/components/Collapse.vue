@@ -1,5 +1,5 @@
 <script setup lang="ts">
-  const props = defineProps<{ expanded: boolean }>()
+  const props = defineProps<{ expanded: boolean; unmountOnHide?: boolean }>()
   const emit = defineEmits<{ 'update:expanded': [value: boolean] }>()
 
   function toggle() {
@@ -10,35 +10,48 @@
 <template>
   <div class="collapse">
     <slot name="trigger" :toggle="toggle" :expanded="expanded" />
-    <div class="collapse-wrapper" :class="{ expanded }">
-      <!-- 折叠后高度为 0 但内容仍在文档流里,不加 inert 的话 Tab 会停进看不见的控件。
-           inert 是布尔属性,写成 false 一样会生效,展开时必须整个移除而不是置 false -->
-      <div class="collapse-body" :inert="expanded ? undefined : true">
-        <slot />
+    <Transition
+      name="collapse-size"
+      @before-enter="(el) => el.removeAttribute('inert')"
+      @before-leave="(el) => el.setAttribute('inert', '')"
+    >
+      <div v-if="expanded || !unmountOnHide" class="collapse-wrapper" :class="{ expanded }">
+        <div class="collapse-body" :inert="expanded ? undefined : true">
+          <slot />
+        </div>
       </div>
-    </div>
+    </Transition>
   </div>
 </template>
 
 <style scoped lang="scss">
   .collapse-wrapper {
+    --collapse-opacity: 0;
     display: grid;
     grid-template-rows: 0fr;
     transition: grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1);
 
     &.expanded {
+      --collapse-opacity: 1;
       grid-template-rows: 1fr;
+    }
+    &.collapse-size-enter-from,
+    &.collapse-size-leave-to {
+      --collapse-opacity: 0;
+      grid-template-rows: 0fr;
     }
   }
 
   .collapse-body {
     min-height: 0;
     overflow: hidden;
-    opacity: 0;
+    opacity: var(--collapse-opacity);
     transition: opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1) 0.05s;
-
-    .collapse-wrapper.expanded & {
-      opacity: 1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .collapse-wrapper,
+    .collapse-body {
+      transition: none;
     }
   }
 </style>

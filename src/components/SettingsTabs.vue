@@ -57,7 +57,7 @@
       v-for="(tab, index) in tabs"
       :id="`${id}-panel-${tab.id}`"
       :key="tab.id"
-      :inert="active !== tab.id"
+      :inert="active !== tab.id || undefined"
       :aria-hidden="active !== tab.id"
       role="tabpanel"
       :aria-labelledby="`${id}-tab-${tab.id}`"

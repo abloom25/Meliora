@@ -176,24 +176,24 @@ describe('settings form controls accessibility', () => {
     expect(wrapper.emitted('change')?.at(-1)).toEqual([0])
   })
 
-  it('passes sleep timer range input and change values through', () => {
+  it('previews sleep duration in five-minute steps and commits it on release', async () => {
     const wrapper = mount(SleepTimerControl, {
       props: {
-        minutes: 0,
-        remaining: 0,
-        displayMinutes: 0,
-        progress: 0,
-        options: [0, 15, 30, 45, 60, 90],
+        minutes: 5,
+        remaining: 200,
         formatRemaining: (value: number) => `${value}`,
       },
     })
     const range = wrapper.getComponent(SettingRange)
 
-    range.vm.$emit('update:modelValue', 44)
-    range.vm.$emit('change', 44)
-
-    expect(wrapper.emitted('input')?.at(-1)).toEqual([44])
-    expect(wrapper.emitted('change')?.at(-1)).toEqual([44])
-    expect(range.props('ariaValueText')).toBe('关闭')
+    expect(range.props('ariaValueText')).toBe('5 分钟')
+    expect(range.props('step')).toBe(5)
+    expect(range.props('max')).toBe(90)
+    range.vm.$emit('update:modelValue', 10)
+    await nextTick()
+    expect(range.props('ariaValueText')).toBe('10 分钟')
+    expect(wrapper.emitted('change')).toBeUndefined()
+    range.vm.$emit('change', 10)
+    expect(wrapper.emitted('change')?.at(-1)).toEqual([10])
   })
 })

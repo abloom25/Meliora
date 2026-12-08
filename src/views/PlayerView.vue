@@ -46,10 +46,11 @@
   import LyricsPanel from '../components/LyricsPanel.vue'
   import Dropdown from '../components/Dropdown.vue'
   import PlayerControls from '../components/PlayerControls.vue'
+  import SettingsLoading from '../components/SettingsLoading.vue'
   import MinimalPlayerControls from '../components/MinimalPlayerControls.vue'
   import TrackList from '../components/TrackList.vue'
   import Toast from '../components/Toast.vue'
-  import type { Track } from '../core/types'
+  import type { SleepBoundary, Track } from '../core/types'
   import type { DebugTab } from '../core/analysis/player-debug'
   import type { LyricsDebugSnapshot } from '../core/diagnostics/lyrics-debug'
   import type { LyricShareSelection } from '../core/lyrics/share'
@@ -187,6 +188,7 @@
   )
 
   const notice = ref('')
+  const noticeId = ref(0)
   let noticeTimer = 0
   const {
     runtimeConfig,
@@ -215,22 +217,7 @@
       seek(seconds ?? 0)
     },
   })
-  // Sleep Timer composable
-  const {
-    sleepBoundary,
-    setSleepBoundary,
-    sleepTimerMinutes,
-    sleepTimerRemaining,
-    sleepTimerOptions,
-    sleepTimerDisplayMinutes,
-    sleepTimerProgress,
-    formatSleepTimerRemaining,
-    handleSleepTimerInput,
-    handleSleepTimerChange,
-  } = useSleepTimer({
-    onPause: () => pause(),
-    onShowNotice: showNotice,
-  })
+  const activeSleepBoundary = ref<SleepBoundary | null>(null)
 
   const {
     preloadMessage,
@@ -261,13 +248,27 @@
   } = useAudioPlayer({
     isAlbumSuccessor: (from, to) => isAlbumSuccessor(from, to),
     albumKey,
-    sleepBoundary,
-    onSetSleepBoundary: setSleepBoundary,
+    sleepBoundary: activeSleepBoundary,
     showNotice,
     debugEnabled,
     debugTab,
     getBeatTargets: () => [artworkBackgroundRef.value, backgroundOverlayRef.value],
     getSpectrumTargets: () => [trackListRef.value?.spectrumMeter],
+  })
+
+  const {
+    sleepBoundary,
+    setSleepBoundary,
+    sleepTimerMinutes,
+    sleepTimerRemaining,
+    formatSleepTimerRemaining,
+    cancelSleepTimer,
+    setSleepTimer,
+  } = useSleepTimer({
+    activeBoundary: activeSleepBoundary,
+    setActiveBoundary: setBoundary,
+    onPause: pause,
+    onShowNotice: showNotice,
   })
 
   const toggleWithHaptic = withHaptic(toggle)
@@ -370,10 +371,6 @@
       showNotice('浏览器未能复制链接，请重试')
     }
   }
-  function changeSleepMinutes(value: number) {
-    if (sleepBoundary.value) setBoundary(null)
-    handleSleepTimerChange(value)
-  }
   const favoriteIds = computed(() =>
     tracks.value.filter(library.isFavorite).map((track) => track.id),
   )
@@ -459,9 +456,6 @@
     boundary: sleepBoundary.value,
     minutes: sleepTimerMinutes.value,
     remaining: sleepTimerRemaining.value,
-    displayMinutes: sleepTimerDisplayMinutes.value,
-    progress: sleepTimerProgress.value,
-    options: sleepTimerOptions,
     formatRemaining: formatSleepTimerRemaining,
   }))
   const settingsCapabilities = computed(() => ({
@@ -505,6 +499,7 @@
   }))
 
   function showNotice(message: string) {
+    noticeId.value++
     notice.value = message
     window.clearTimeout(noticeTimer)
     noticeTimer = window.setTimeout(() => {
@@ -714,7 +709,7 @@
       </div>
     </header>
 
-    <Toast :message="notice" @dismiss="clearNotice" />
+    <Toast :message="notice" :message-id="noticeId" @dismiss="clearNotice" />
 
     <section
       class="now-playing-layout"
@@ -1086,35 +1081,38 @@
             <X :size="20" />
           </button>
         </header>
-        <SettingsPanel
-          v-if="SettingsPanel"
-          :play-mode-text="playModeText"
-          :sleep-timer="settingsSleepTimer"
-          :capabilities="settingsCapabilities"
-          :song-info="settingsSongInfo"
-          :get-calibration-lyrics="getCalibrationLyrics"
-          :get-playback-state="getLyricsPlaybackState"
-          :beat-build="beatBuildStatus"
-          :listening-stats="listeningStats"
-          :clear-listening-history="clearListeningHistory"
-          @beat-build-retry="retryBeatBuild"
-          @cycle-play-mode="cyclePlayModeWithHaptic"
-          @sleep-timer-input="handleSleepTimerInput"
-          @sleep-timer-change="changeSleepMinutes"
-          @sleep-boundary="setBoundary"
-          @play-bookmark="playBookmark"
-          @share-bookmark="shareBookmark"
-          @toggle-fullscreen-mode="toggleFullscreenMode"
-          @open-lyrics-window="openLyricsWindow"
-          @install-pwa="installPwa"
-          @show-ios-install-guide="showIosInstallGuide"
-        />
-        <p v-else-if="settingsLoadFailed" role="alert">
-          设置未能加载，请联网后刷新页面。<button class="nav-button" @click="reloadPage">
-            刷新页面
-          </button>
-        </p>
-        <p v-else role="status">正在加载设置…</p>
+        <Transition name="settings-content" mode="out-in">
+          <div v-if="SettingsPanel" class="settings-content">
+            <SettingsPanel
+              :play-mode-text="playModeText"
+              :sleep-timer="settingsSleepTimer"
+              :capabilities="settingsCapabilities"
+              :song-info="settingsSongInfo"
+              :get-calibration-lyrics="getCalibrationLyrics"
+              :get-playback-state="getLyricsPlaybackState"
+              :beat-build="beatBuildStatus"
+              :listening-stats="listeningStats"
+              :clear-listening-history="clearListeningHistory"
+              @beat-build-retry="retryBeatBuild"
+              @cycle-play-mode="cyclePlayModeWithHaptic"
+              @sleep-timer-change="setSleepTimer"
+              @sleep-timer-cancel="cancelSleepTimer"
+              @sleep-boundary="setSleepBoundary"
+              @play-bookmark="playBookmark"
+              @share-bookmark="shareBookmark"
+              @toggle-fullscreen-mode="toggleFullscreenMode"
+              @open-lyrics-window="openLyricsWindow"
+              @install-pwa="installPwa"
+              @show-ios-install-guide="showIosInstallGuide"
+            />
+          </div>
+          <p v-else-if="settingsLoadFailed" role="alert">
+            设置未能加载，请联网后刷新页面。<button class="nav-button" @click="reloadPage">
+              刷新页面
+            </button>
+          </p>
+          <SettingsLoading v-else label="正在加载设置" />
+        </Transition>
       </aside>
     </Transition>
     <Transition name="debug-drawer">

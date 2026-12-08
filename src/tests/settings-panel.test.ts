@@ -34,9 +34,6 @@ function mountPanel() {
       sleepTimer: {
         minutes: 0,
         remaining: 0,
-        displayMinutes: 0,
-        progress: 0,
-        options: [0, 15, 30, 60],
         formatRemaining: (value: number) => `${value}`,
       },
       capabilities: {
@@ -106,6 +103,77 @@ describe('SettingsPanel', () => {
       expect(tabs[3]!.attributes('tabindex')).toBe('0')
       await tabs[2]!.trigger('click')
       expect(visiblePanel().text()).toContain('动态封面背景')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('maps the loudness switches to the saved track and album modes', async () => {
+    const { wrapper, store } = mountPanel()
+    try {
+      const enabled = wrapper.get<HTMLInputElement>('input[aria-label="响度均衡"]')
+      const album = wrapper.get<HTMLInputElement>('input[aria-label="按专辑均衡"]')
+      store.settings.loudnessMode = 'album'
+      await nextTick()
+      expect(enabled.element.checked).toBe(true)
+      expect(album.element.checked).toBe(true)
+
+      await enabled.setValue(false)
+      expect(store.settings.loudnessMode).toBe('off')
+      expect(album.element.closest('[inert]')).not.toBeNull()
+      await enabled.setValue(true)
+      expect(store.settings.loudnessMode).toBe('track')
+      expect(album.element.closest('[inert]')).toBeNull()
+      await album.setValue(true)
+      expect(store.settings.loudnessMode).toBe('album')
+      await album.setValue(false)
+      expect(store.settings.loudnessMode).toBe('track')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('controls the five-minute countdown independently of the track and album stop selector', async () => {
+    const { wrapper } = mountPanel()
+    try {
+      const timer = wrapper.props('sleepTimer')
+      const enabled = wrapper.get<HTMLInputElement>('input[aria-label="定时关闭"]')
+      const selector = '[role="group"][aria-label="停止方式"]'
+      const slider = '[role="slider"][aria-label="定时关闭时长"]'
+      expect(wrapper.find(selector).exists()).toBe(false)
+      expect(wrapper.find(slider).exists()).toBe(false)
+      await enabled.setValue(true)
+      expect(wrapper.emitted('sleepTimerChange')?.at(-1)).toEqual([5])
+      await wrapper.setProps({ sleepTimer: { ...timer, minutes: 5, remaining: 300 } })
+      const [immediate, track, album] = wrapper.get(selector).findAll('button')
+      expect(immediate!.text()).toBe('到点即停')
+      expect(wrapper.get(slider).attributes('aria-valuemin')).toBe('5')
+      await track!.trigger('click')
+      expect(wrapper.emitted('sleepBoundary')?.at(-1)).toEqual(['track'])
+      await wrapper.setProps({
+        sleepTimer: { ...timer, minutes: 5, remaining: 280, boundary: 'track' },
+      })
+      expect(wrapper.get(slider).attributes('aria-valuenow')).toBe('5')
+      expect(enabled.element.checked).toBe(true)
+      expect(track!.attributes('aria-pressed')).toBe('true')
+      await track!.trigger('keydown', { key: 'ArrowRight' })
+      expect(wrapper.emitted('sleepBoundary')?.at(-1)).toEqual(['album'])
+      await wrapper.setProps({
+        sleepTimer: { ...timer, minutes: 5, remaining: 270, boundary: 'album' },
+      })
+      expect(track!.attributes('aria-pressed')).toBe('false')
+      expect(album!.attributes('aria-pressed')).toBe('true')
+      await wrapper.get('.countdown-action').trigger('click')
+      expect(wrapper.emitted('sleepTimerChange')?.at(-1)).toEqual([0])
+      await wrapper.setProps({ sleepTimer: { ...timer, boundary: 'album' } })
+      expect(album!.attributes('aria-pressed')).toBe('true')
+      expect(wrapper.find(slider).exists()).toBe(false)
+      expect(enabled.element.checked).toBe(true)
+      await enabled.setValue(false)
+      expect(wrapper.emitted('sleepTimerCancel')).toHaveLength(1)
+      await wrapper.setProps({ sleepTimer: timer })
+      expect(wrapper.find(selector).exists()).toBe(false)
+      expect(wrapper.find(slider).exists()).toBe(false)
     } finally {
       wrapper.unmount()
     }

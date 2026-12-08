@@ -1,12 +1,42 @@
 <script setup lang="ts">
   import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-  const props = defineProps<{ value: string; wrap?: boolean }>()
+  const props = defineProps<{ value: string; wrap?: boolean; slide?: boolean }>()
   const group = ref<HTMLElement | null>(null)
   const indicator = ref<HTMLElement | null>(null)
   const bounds = ref<{ left: string; right: string; top: string; height: string }>()
   const direction = ref<'left' | 'right' | 'across' | undefined>()
   let observer: ResizeObserver | undefined
+
+  function startSlide(event: PointerEvent) {
+    if (props.slide && event.isPrimary && event.button === 0) {
+      group.value?.setPointerCapture(event.pointerId)
+    }
+  }
+
+  function finishSlide(event: PointerEvent) {
+    const root = group.value
+    if (!props.slide || !root?.hasPointerCapture(event.pointerId)) return
+    const button = document.elementFromPoint(event.clientX, event.clientY)?.closest('button')
+    if (button?.parentElement === root && !button.disabled) {
+      button.focus({ preventScroll: true })
+      button.click()
+    }
+  }
+
+  function stepSelection(event: KeyboardEvent) {
+    if (!props.slide || !(event.target instanceof HTMLButtonElement)) return
+    const adjacent =
+      event.key === 'ArrowRight'
+        ? event.target.nextElementSibling
+        : event.key === 'ArrowLeft'
+          ? event.target.previousElementSibling
+          : null
+    if (!(adjacent instanceof HTMLButtonElement) || adjacent.disabled) return
+    event.preventDefault()
+    adjacent.focus({ preventScroll: true })
+    adjacent.click()
+  }
 
   function positionIndicator(animate: boolean): void {
     const root = group.value
@@ -68,7 +98,15 @@
 </script>
 
 <template>
-  <div ref="group" class="segmented-control" :class="{ wrap }" :data-direction="direction">
+  <div
+    ref="group"
+    class="segmented-control"
+    :class="{ wrap, slide }"
+    :data-direction="direction"
+    @pointerdown="startSlide"
+    @pointerup="finishSlide"
+    @keydown="stepSelection"
+  >
     <span ref="indicator" class="indicator" :hidden="!bounds" :style="bounds" aria-hidden="true" />
     <slot />
   </div>
@@ -84,6 +122,10 @@
   }
   .wrap {
     flex-wrap: wrap;
+  }
+  .slide {
+    touch-action: pan-y;
+    user-select: none;
   }
   .indicator {
     position: absolute;

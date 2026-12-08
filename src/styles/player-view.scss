@@ -786,6 +786,23 @@
   color: var(--text-subtle);
   font-size: 0.7rem;
 }
+.settings-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+.settings-content-enter-active,
+.settings-content-leave-active {
+  transition:
+    opacity 180ms ease-out,
+    transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.settings-content-enter-from,
+.settings-content-leave-to {
+  opacity: 0;
+  transform: translateY(5px);
+}
 .drawer-enter-active,
 .drawer-leave-active {
   transition: transform 0.28s cubic-bezier(0.2, 0.75, 0.25, 1);

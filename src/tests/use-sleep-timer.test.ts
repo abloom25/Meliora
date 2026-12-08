@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { useSleepTimer } from '../composables/useSleepTimer'
+import type { SleepBoundary } from '../core/types'
 
 function mountSleepTimer() {
   const onPause = vi.fn()
   const onShowNotice = vi.fn()
+  const activeBoundary = ref<SleepBoundary | null>(null)
+  const setActiveBoundary = (mode: SleepBoundary | null) => {
+    activeBoundary.value = mode
+  }
   const Harness = defineComponent({
     setup() {
-      const timer = useSleepTimer({ onPause, onShowNotice })
+      const timer = useSleepTimer({ onPause, onShowNotice, activeBoundary, setActiveBoundary })
       return { timer }
     },
     render() {
@@ -17,7 +22,7 @@ function mountSleepTimer() {
   })
   const wrapper = mount(Harness)
   const timer = wrapper.vm.timer as ReturnType<typeof useSleepTimer>
-  return { wrapper, timer, onPause, onShowNotice }
+  return { wrapper, timer, onPause, onShowNotice, activeBoundary }
 }
 
 function setDocumentHidden(hidden: boolean) {
@@ -46,18 +51,68 @@ describe('useSleepTimer', () => {
     expect(timer.sleepTimerRemaining.value).toBe(0)
   })
 
-  it('makes minute and playback-boundary timers mutually exclusive', () => {
-    const { timer, onPause, wrapper } = mountSleepTimer()
-    timer.setSleepTimer(15)
-    timer.setSleepBoundary('album')
-    vi.advanceTimersByTime(16 * 60000)
-    expect(onPause).not.toHaveBeenCalled()
-    expect(timer.sleepTimerMinutes.value).toBe(0)
-    timer.setSleepTimer(30)
-    expect(timer.sleepBoundary.value).toBeNull()
+  it.each(['track', 'album'] as const)(
+    'waits until the deadline to arm the %s boundary',
+    (mode) => {
+      const { timer, activeBoundary, onPause, wrapper } = mountSleepTimer()
+      timer.setSleepTimer(5)
+      vi.advanceTimersByTime(60000)
+      timer.setSleepBoundary(mode)
+      expect(timer.sleepTimerRemaining.value).toBe(240)
+      expect(timer.sleepBoundary.value).toBe(mode)
+      vi.advanceTimersByTime(239999)
+      expect(activeBoundary.value).toBeNull()
+      vi.advanceTimersByTime(1)
+      expect(activeBoundary.value).toBe(mode)
+      expect(onPause).not.toHaveBeenCalled()
+      activeBoundary.value = null
+      expect(timer.sleepBoundary.value).toBeNull()
+      wrapper.unmount()
+    },
+  )
+
+  it('keeps the selected boundary when enabling, changing or disabling the countdown', () => {
+    const { timer, activeBoundary, onPause, wrapper } = mountSleepTimer()
     timer.setSleepBoundary('track')
+    expect(activeBoundary.value).toBe('track')
+    timer.setSleepTimer(5)
+    expect(activeBoundary.value).toBeNull()
+    timer.setSleepTimer(10)
+    vi.advanceTimersByTime(5 * 60000)
+    expect(activeBoundary.value).toBeNull()
+    timer.setSleepBoundary('album')
+    timer.setSleepTimer(0)
+    expect(activeBoundary.value).toBe('album')
     timer.setSleepBoundary(null)
-    expect(timer.sleepTimerRemaining.value).toBe(0)
+    vi.advanceTimersByTime(5 * 60000)
+    expect(activeBoundary.value).toBeNull()
+    expect(onPause).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('can switch back to pausing at the original deadline', () => {
+    const { timer, activeBoundary, onPause, wrapper } = mountSleepTimer()
+    timer.setSleepTimer(5)
+    timer.setSleepBoundary('track')
+    vi.advanceTimersByTime(2 * 60000)
+    timer.setSleepBoundary(null)
+    vi.advanceTimersByTime(3 * 60000)
+    expect(onPause).toHaveBeenCalledOnce()
+    expect(activeBoundary.value).toBeNull()
+    wrapper.unmount()
+  })
+
+  it.each([false, true])('cancels the combined timer even after the deadline: %s', (expired) => {
+    const { timer, activeBoundary, onPause, wrapper } = mountSleepTimer()
+    timer.setSleepTimer(5)
+    timer.setSleepBoundary('track')
+    if (expired) vi.advanceTimersByTime(300000)
+    timer.cancelSleepTimer()
+    vi.advanceTimersByTime(300000)
+    expect(timer.sleepTimerMinutes.value).toBe(0)
+    expect(timer.sleepBoundary.value).toBeNull()
+    expect(activeBoundary.value).toBeNull()
+    expect(onPause).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

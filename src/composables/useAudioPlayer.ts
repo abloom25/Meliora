@@ -42,7 +42,6 @@ export interface UseAudioPlayerOptions {
   isAlbumSuccessor?: (from: Track, to: Track) => boolean
   albumKey?: (track: Track) => string | undefined
   sleepBoundary?: Ref<SleepBoundary | null>
-  onSetSleepBoundary?: (mode: SleepBoundary | null) => void
   showNotice?: (message: string) => void
   /** Only observe diagnostic data while its panel is visible. */
   debugEnabled?: Readonly<Ref<boolean>>
@@ -369,8 +368,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
   }
   function setBoundary(mode: SleepBoundary | null) {
     tabSync?.command({ action: 'boundary', mode })
-    if (options.onSetSleepBoundary) options.onSetSleepBoundary(mode)
-    else sleepBoundary.value = mode
+    sleepBoundary.value = mode
   }
   function clearExcerpt() {
     if (!tabSync?.command({ action: 'clearExcerpt' })) excerpt.value = null
