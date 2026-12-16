@@ -1,3 +1,5 @@
+import { streamBufferBytes } from './audio-stream'
+
 export interface BeatAudioData {
   channels: Float32Array<ArrayBuffer>[]
   sampleRate: number
@@ -16,6 +18,8 @@ export interface BeatAudioCache {
   putEncoded(source: string, encoded: ArrayBuffer): void
   delete(source: string): void
   clear(): void
+  /** A single decode larger than this cannot be reused after the worker returns. */
+  readonly pcmCapacityBytes: number
   readonly pcmBytes: number
   readonly encodedBytes: number
   readonly pcmEntries: number
@@ -27,7 +31,7 @@ interface Entry<T> {
   bytes: number
 }
 
-function pcmBytes(audio: BeatAudioData): number {
+export function pcmBytes(audio: BeatAudioData): number {
   const length = audio.channels[0]?.length ?? 0
   if (
     !Number.isFinite(audio.sampleRate) ||
@@ -107,6 +111,7 @@ export function createBeatAudioCache(
     }
   }
   return {
+    pcmCapacityBytes: maximumEntries ? Math.min(maximumPcm, maximumResident) : 0,
     protectPcm(source): void {
       protectedSource = source
     },
@@ -166,13 +171,19 @@ export function createBeatAudioCache(
   }
 }
 
-export const sharedAudioCache = createBeatAudioCache()
+// Compatibility decodes share this ceiling. WebCodecs does not retain PCM.
+const NATIVE_CACHE_BYTES = 48 * 1024 * 1024
+export const sharedAudioCache = createBeatAudioCache({
+  maxPcmBytes: NATIVE_CACHE_BYTES,
+  maxResidentBytes: NATIVE_CACHE_BYTES,
+  maxEncodedBytes: 16 * 1024 * 1024,
+})
 
 /** Resident buffers only; excludes the current worker, model and browser media buffers. */
 export function readAudioCacheUsage() {
   return {
     pcmBytes: sharedAudioCache.pcmBytes,
-    encodedBytes: sharedAudioCache.encodedBytes,
+    encodedBytes: sharedAudioCache.encodedBytes + streamBufferBytes(),
     pcmEntries: sharedAudioCache.pcmEntries,
     encodedEntries: sharedAudioCache.encodedEntries,
   }

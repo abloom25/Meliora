@@ -3,9 +3,11 @@
 // 这里**不放配置类型**(曲库来源、站点集成、后台配置那些在 shared/music-config.ts):
 // 那些是"这个部署怎么配"的事,后端和构建脚本也要用;核心层只认"在放什么"。
 
+import type { LioraStyle } from './analysis/liora'
+
 export type PlayMode = 'sequence' | 'loop' | 'single' | 'shuffle'
 export type SleepBoundary = 'track' | 'album'
-export type BeatAnalysisMode = 'basic' | 'beat-this-small' | 'beat-this-standard'
+export type BeatAnalysisMode = 'basic' | 'liora'
 export type LyricAvailability = 'available' | 'loading' | 'unavailable'
 export type LyricStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'error'
 /** 当前歌词正文/时间轴实际采用的来源,不把字级格式当成平台来源。 */
@@ -98,10 +100,13 @@ export interface PlayerSettings {
   beatFlash: boolean
   /** 默认基础模式；增强模型由用户手动下载并启用，均在播放后预构建。 */
   beatAnalysisMode: BeatAnalysisMode
+  /** Liora 的原生高亮曲线，独立于基础模式的闪烁频率。 */
+  lioraStyle: LioraStyle
   backgroundBlur: number
   backgroundSaturation: number
+  /** 节奏强度，控制背景清晰度、饱和度和光晕，沿用已保存的亮度值。 */
   beatBrightness: number
-  /** 闪烁密度:每拍最多闪几次(0.5 / 1 / 2 / 4),见 core/analysis/beat-envelope.ts */
+  /** 基础模式的闪烁密度:每拍最多闪几次(0.5 / 1 / 2 / 4),见 core/analysis/beat-envelope.ts */
   beatFlashRate: number
   /** 闪光延迟微调(ms),叠加在按输出延迟自动补偿之上;0 = 自动 */
   beatVisualDelay: number

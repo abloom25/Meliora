@@ -13,18 +13,17 @@ const modelActions = vi.hoisted(() => ({
   download: vi.fn(async () => true),
   cancel: vi.fn(),
   remove: vi.fn(async () => {}),
-  savedBytes: vi.fn(async () => ({ small: 0, standard: 0, runtime: 0 })),
+  savedBytes: vi.fn(async () => 0),
 }))
 type ModelPhase = 'checking' | 'missing' | 'downloading' | 'ready' | 'error' | 'removing'
-const modelStatus = ref<
-  Record<'small' | 'standard', { phase: ModelPhase; progress: number; error: string | null }>
->({
-  small: { phase: 'missing', progress: 0, error: null },
-  standard: { phase: 'missing', progress: 0, error: null },
+const modelStatus = ref<{ phase: ModelPhase; progress: number; error: string | null }>({
+  phase: 'missing',
+  progress: 0,
+  error: null,
 })
 
-vi.mock('../platform/web/useBeatThisModels', () => ({
-  useBeatThisModels: () => ({ status: modelStatus, runtimeBytes: 25_000_000, ...modelActions }),
+vi.mock('../platform/web/useLioraModel', () => ({
+  useLioraModel: () => ({ status: modelStatus, downloadBytes: 10_100_159, ...modelActions }),
 }))
 function mountPanel() {
   const store = usePlayerStore()
@@ -60,8 +59,7 @@ function sectionByTitle(wrapper: ReturnType<typeof mountPanel>['wrapper'], title
 function analysisModeButtons(analysis: Pick<DOMWrapper<Element>, 'get'>) {
   return {
     basic: analysis.get('button[data-mode="basic"]'),
-    small: analysis.get('button[data-mode="beat-this-small"]'),
-    standard: analysis.get('button[data-mode="beat-this-standard"]'),
+    liora: analysis.get('button[data-mode="liora"]'),
   }
 }
 
@@ -81,10 +79,7 @@ describe('SettingsPanel', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
-    modelStatus.value = {
-      small: { phase: 'missing', progress: 0, error: null },
-      standard: { phase: 'missing', progress: 0, error: null },
-    }
+    modelStatus.value = { phase: 'missing', progress: 0, error: null }
   })
 
   it('opens playback first and exposes one labelled category at a time with keyboard navigation', async () => {
@@ -385,6 +380,29 @@ describe('SettingsPanel', () => {
     expect(songInfo.findAll('.song-info-row').map((row) => row.element)).toEqual(rows)
   })
 
+  it('adjusts rhythm intensity without overwriting the resting blur or saturation', async () => {
+    const { wrapper, store } = mountPanel()
+    const background = sectionByTitle(wrapper, '背景')!
+    const intensity = background
+      .findAll('.setting-group')
+      .find((group) => group.text().includes('节奏强度'))!
+      .get('[role="slider"]')
+    expect(intensity.attributes('aria-valuetext')).toBe('28%')
+    expect(background.text()).toContain('重音处背景更清晰')
+    await intensity.trigger('keydown', { key: 'ArrowRight' })
+    expect(store.settings.beatBrightness).toBe(0.29)
+    await intensity.trigger('keydown', { key: 'Home' })
+    expect(store.settings).toMatchObject({
+      beatBrightness: 0,
+      backgroundBlur: 90,
+      backgroundSaturation: 1.15,
+    })
+    store.settings.dynamicBackground = false
+    await nextTick()
+    expect(background.text()).toContain('主题色光晕随音乐起伏')
+    wrapper.unmount()
+  })
+
   it('collapses the background sliders that have no effect once their master toggle is off', async () => {
     const { wrapper, store } = mountPanel()
     const background = sectionByTitle(wrapper, '背景')!
@@ -408,23 +426,71 @@ describe('SettingsPanel', () => {
   it('defaults to basic analysis and previews optional models without downloading or enabling them', async () => {
     const { wrapper, store } = mountPanel()
     const analysis = wrapper.get('.beat-analysis-settings')
-    const { basic, small, standard } = analysisModeButtons(analysis)
+    const { basic, liora } = analysisModeButtons(analysis)
 
     expect(store.settings.beatAnalysisMode).toBe('basic')
     expect(basic!.attributes('aria-pressed')).toBe('true')
-    expect(small!.text()).toBe('Small')
-    expect(standard!.text()).toBe('标准版')
+    expect(liora.text()).toBe('Liora · 流光')
+    expect(analysis.findAll('button[data-mode]')).toHaveLength(2)
     expect(analysis.text()).toContain('播放后优先分析当前位置，分段就绪即开始高亮')
     expect(analysis.get('[role="status"]').text()).toBe('等待播放后预分析')
     expect(modelActions.initialize).toHaveBeenCalledOnce()
     expect(modelActions.download).not.toHaveBeenCalled()
-    await small!.trigger('click')
+    await liora.trigger('click')
     expect(store.settings.beatAnalysisMode).toBe('basic')
-    expect(small!.attributes('aria-pressed')).toBe('true')
+    expect(liora.attributes('aria-pressed')).toBe('true')
     expect(basic!.attributes('aria-pressed')).toBe('false')
     expect(analysis.get('.beat-analysis-heading .beat-analysis-size').text()).toBe('当前：基础模式')
     expect(analysis.get('.beat-model-card').text()).toContain('下载模型')
-    expect(analysis.get('.beat-model-card').text()).toContain('首次下载另需 25.0 MB 运行组件')
+    expect(analysis.get('.beat-model-card').text()).toContain('下载 10.1 MB')
+    expect(modelActions.download).not.toHaveBeenCalled()
+    expect(wrapper.emitted('beatBuildRetry')).toBeUndefined()
+  })
+
+  it('keeps Liora styles distinct from basic frequency, including preview before download', async () => {
+    const { wrapper, store } = mountPanel()
+    store.settings.beatFlashRate = 2
+    await wrapper.setProps({ beatBuild: { phase: 'ready', progress: 1, error: null } })
+    const analysis = wrapper.get('.beat-analysis-settings')
+    const { basic, liora } = analysisModeButtons(analysis)
+    expect(analysis.text()).toContain('闪烁频率')
+    expect(analysis.get('[role="slider"]').attributes('aria-valuetext')).toBe('每半拍')
+    expect(analysis.find('.liora-style').exists()).toBe(false)
+    await liora.trigger('click')
+    const group = analysis.get('[aria-label="Liora 高亮风格"]')
+    expect(group.findAll('button').map((b) => b.text())).toEqual(['轻柔', '律动', '跟拍'])
+    expect(group.get('[aria-pressed="true"]').text()).toBe('律动')
+    expect(analysis.find('[role="slider"]').exists()).toBe(false)
+    expect(analysis.text()).not.toContain('闪烁频率')
+    await group.get('[data-liora-style="gentle"]').trigger('click')
+    expect(store.settings).toMatchObject({
+      lioraStyle: 'gentle',
+      beatAnalysisMode: 'basic',
+      beatFlashRate: 2,
+    })
+    expect(analysis.text()).toContain('启用后生效')
+    expect(modelActions.download).not.toHaveBeenCalled()
+    modelStatus.value = { phase: 'ready', progress: 1, error: null }
+    await nextTick()
+    await analysis.get('.beat-analysis-action').trigger('click')
+    expect(analysis.text()).not.toContain('闪烁频率')
+    expect(analysis.text()).toContain('切换高亮风格')
+    expect(group.get('[aria-pressed="true"]').text()).toBe('轻柔')
+    await group.get('[data-liora-style="gentle"]').trigger('keydown', { key: 'ArrowRight' })
+    expect(group.get('[aria-pressed="true"]').text()).toBe('律动')
+    await group.get('[data-liora-style="brightness"]').trigger('keydown', { key: 'ArrowRight' })
+    expect(group.get('[aria-pressed="true"]').text()).toBe('跟拍')
+    expect(analysis.text()).toContain('弱拍')
+    expect(store.settings).toMatchObject({
+      lioraStyle: 'pulse',
+      beatAnalysisMode: 'liora',
+      beatFlashRate: 2,
+    })
+    await basic.trigger('click')
+    expect(analysis.find('.liora-style').exists()).toBe(false)
+    expect(analysis.get('[role="slider"]').attributes('aria-valuetext')).toBe('每半拍')
+    await liora.trigger('click')
+    expect(analysis.get('.liora-style [aria-pressed="true"]').text()).toBe('跟拍')
     expect(modelActions.download).not.toHaveBeenCalled()
     expect(wrapper.emitted('beatBuildRetry')).toBeUndefined()
   })
@@ -432,42 +498,38 @@ describe('SettingsPanel', () => {
   it('keeps completed downloads opt-in and never enables an abandoned selection', async () => {
     const { wrapper, store } = mountPanel()
     const analysis = wrapper.get('.beat-analysis-settings')
-    const { small, standard } = analysisModeButtons(analysis)
-    await small!.trigger('click')
+    const { liora, basic } = analysisModeButtons(analysis)
+    await liora.trigger('click')
     await analysis.get('.beat-model-card .beat-analysis-action').trigger('click')
-    expect(modelActions.download).toHaveBeenCalledWith('small')
-    modelStatus.value.small = { phase: 'downloading', progress: 0.4, error: null }
+    expect(modelActions.download).toHaveBeenCalledOnce()
+    modelStatus.value = { phase: 'downloading', progress: 0.4, error: null }
     await nextTick()
     expect(analysis.get('[aria-label="模型下载进度"]').attributes('aria-valuenow')).toBe('40')
-    await standard!.trigger('click')
-    expect(analysis.get('.beat-model-card button').attributes('disabled')).toBeDefined()
-    expect(analysis.get('.beat-model-card').text()).toContain('另一个模型正在下载')
-    modelStatus.value.small = { phase: 'ready', progress: 1, error: null }
+    await basic.trigger('click')
+    expect(analysis.find('.beat-model-card').exists()).toBe(false)
+    modelStatus.value = { phase: 'ready', progress: 1, error: null }
     await nextTick()
     expect(store.settings.beatAnalysisMode).toBe('basic')
-    expect(analysis.get('.beat-model-card').text()).toContain('更完整的模型')
-    await small!.trigger('click')
-    expect(store.settings.beatAnalysisMode).toBe('beat-this-small')
+    expect(analysis.get('.beat-basic-detail').text()).toContain('无需下载模型')
+    await liora.trigger('click')
+    expect(store.settings.beatAnalysisMode).toBe('liora')
     expect(modelActions.download).toHaveBeenCalledTimes(1)
   })
 
-  it('requires explicit enable after a download and lets either cached model be selected', async () => {
+  it('requires explicit enable after a download and supports returning to basic', async () => {
     const { wrapper, store } = mountPanel()
     const analysis = wrapper.get('.beat-analysis-settings')
-    const { basic, small, standard } = analysisModeButtons(analysis)
-    await small!.trigger('click')
+    const { basic, liora } = analysisModeButtons(analysis)
+    await liora.trigger('click')
     await analysis.get('.beat-model-card .beat-analysis-action').trigger('click')
-    modelStatus.value.small = { phase: 'ready', progress: 1, error: null }
+    modelStatus.value = { phase: 'ready', progress: 1, error: null }
     await nextTick()
     expect(store.settings.beatAnalysisMode).toBe('basic')
     const enable = analysis
       .findAll('.beat-model-card button')
       .find((button) => button.text() === '启用模型')!
     await enable.trigger('click')
-    expect(store.settings.beatAnalysisMode).toBe('beat-this-small')
-    modelStatus.value.standard = { phase: 'ready', progress: 1, error: null }
-    await standard!.trigger('click')
-    expect(store.settings.beatAnalysisMode).toBe('beat-this-standard')
+    expect(store.settings.beatAnalysisMode).toBe('liora')
     await basic!.trigger('click')
     expect(store.settings.beatAnalysisMode).toBe('basic')
   })
@@ -475,26 +537,26 @@ describe('SettingsPanel', () => {
   it('allows cancelling, retrying and deleting an optional model without silent downloads', async () => {
     const { wrapper, store } = mountPanel()
     const analysis = wrapper.get('.beat-analysis-settings')
-    const { small } = analysisModeButtons(analysis)
-    modelStatus.value.small = { phase: 'downloading', progress: 0.2, error: null }
-    await small.trigger('click')
-    await analysis.get('.beat-model-card button').trigger('click')
-    expect(modelActions.cancel).toHaveBeenCalledWith('small')
-    modelStatus.value.small = { phase: 'error', progress: 0, error: '网络连接中断' }
+    const { liora } = analysisModeButtons(analysis)
+    modelStatus.value = { phase: 'downloading', progress: 0.2, error: null }
+    await liora.trigger('click')
+    await analysis.get('.beat-model-card .beat-analysis-action').trigger('click')
+    expect(modelActions.cancel).toHaveBeenCalledOnce()
+    modelStatus.value = { phase: 'error', progress: 0, error: '网络连接中断' }
     await nextTick()
     expect(analysis.get('.beat-model-status').text()).toBe('网络连接中断')
     expect(modelActions.download).not.toHaveBeenCalled()
-    await analysis.get('.beat-model-card button').trigger('click')
-    expect(modelActions.download).toHaveBeenCalledWith('small')
-    modelStatus.value.small = { phase: 'ready', progress: 1, error: null }
-    await small.trigger('click')
-    expect(store.settings.beatAnalysisMode).toBe('beat-this-small')
+    await analysis.get('.beat-model-card .beat-analysis-action').trigger('click')
+    expect(modelActions.download).toHaveBeenCalledOnce()
+    modelStatus.value = { phase: 'ready', progress: 1, error: null }
+    await liora.trigger('click')
+    expect(store.settings.beatAnalysisMode).toBe('liora')
     const remove = analysis
       .findAll('.beat-model-card button')
       .find((button) => button.text() === '删除模型')!
     await remove.trigger('click')
     expect(store.settings.beatAnalysisMode).toBe('basic')
-    expect(modelActions.remove).toHaveBeenCalledWith('small')
+    expect(modelActions.remove).toHaveBeenCalledOnce()
   })
 
   it('exposes build progress independently of optional model downloads', async () => {
@@ -1102,16 +1164,20 @@ describe('SettingsPanel', () => {
     expect(row.text()).not.toContain('已就绪')
   })
 
-  it.each(['beat-this-small', 'beat-this-standard'] as const)(
+  it.each(['liora'] as const)(
     'restores basic analysis from %s with background defaults without triggering a rebuild',
     async (mode) => {
       const { wrapper, store } = mountPanel()
       store.settings.beatAnalysisMode = mode
+      store.settings.lioraStyle = 'pulse'
+      store.settings.beatFlashRate = 4
       const reset = sectionByTitle(wrapper, '背景')!.get('.section-reset')
       await reset.trigger('click')
       await reset.trigger('click')
 
       expect(store.settings.beatAnalysisMode).toBe('basic')
+      expect(store.settings.lioraStyle).toBe('brightness')
+      expect(store.settings.beatFlashRate).toBe(1)
       expect(wrapper.emitted('beatBuildRetry')).toBeUndefined()
     },
   )

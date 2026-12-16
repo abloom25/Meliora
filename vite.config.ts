@@ -1,7 +1,6 @@
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
-import { createRequire } from 'node:module'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { defineConfig, type Plugin } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
@@ -22,18 +21,6 @@ async function writeAtomically(path: string, contents: string) {
     await rename(temporary, path)
   } finally {
     await rm(temporary, { force: true })
-  }
-}
-const beatRuntimeModule = createRequire(import.meta.url)
-  .resolve('onnxruntime-web/all')
-  .replace(/\.js$/, '.mjs')
-function externalBeatRuntime(): Plugin {
-  return {
-    name: 'beat-runtime-external-wasm',
-    enforce: 'pre',
-    resolveId(source) {
-      if (source === 'onnxruntime-web/all') return beatRuntimeModule
-    },
   }
 }
 const musicApiEndpoint = /^https?:\/\//i.test(publicMusicConfig.apiEndpoint)
@@ -135,8 +122,8 @@ function melioraLocalConfigPlugin(): Plugin {
 // https://vite.dev/config/
 export default defineConfig({
   base: '/',
-  worker: { format: 'es', plugins: () => [externalBeatRuntime()] },
-  plugins: [vue(), melioraLocalConfigPlugin(), externalBeatRuntime()],
+  worker: { format: 'es' },
+  plugins: [vue(), melioraLocalConfigPlugin()],
   server: {
     host: '0.0.0.0',
     port: 5175,

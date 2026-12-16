@@ -263,7 +263,7 @@ describe('resource-aware beat scheduling', () => {
 describe('adjacent beat preanalysis scheduling and promotion', () => {
   it('retains known output on an asset read error while user disable and model removal still clear it', async () => {
     const h = harness([])
-    h.mode.value = 'beat-this-small'
+    h.mode.value = 'liora'
     const current = await h.startCurrent()
     current.dependencies.onPreview?.(timeline(120, 30))
     // Set the asset-error retention policy before publishing its reason, matching
@@ -287,9 +287,37 @@ describe('adjacent beat preanalysis scheduling and promotion', () => {
     expect(h.controller.provisionalTimeline.value).toBeNull()
   })
 
+  it('does not chase moving playback or analyze the previous song after reaching a Liora target', async () => {
+    const h = harness()
+    h.playback.value.timeSeconds = 0
+    h.mode.value = 'liora'
+    const current = await h.startCurrent()
+    expect(current.dependencies.getBufferSeconds?.()).toBe(36)
+    current.dependencies.onMetrics?.({
+      processedSeconds: 46,
+      backend: 'wasm',
+      inferenceMs: 7000,
+      initializationMs: 10,
+      sessionReused: false,
+      totalMs: 7500,
+    })
+    h.playback.value.timeSeconds = 7.5
+    current.complete(timeline(120, 36))
+    await flushPromises()
+    expect(h.jobs[1]!.source).toBe('/next.mp3')
+    expect(h.jobs[1]!.dependencies.getBufferSeconds?.()).toBe(16)
+    h.jobs[1]!.complete(timeline(60, 16))
+    await flushPromises()
+    expect(h.jobs).toHaveLength(2)
+    h.playback.value.timeSeconds = 21
+    h.controller.prioritize(21)
+    await flushPromises()
+    expect(h.jobs[2]!.source).toBe('/current.mp3')
+    expect(h.maximumInFlight).toBe(1)
+  })
   it('keeps provisional basic coverage separate from model watermarks and caches until verified results arrive', async () => {
     const h = harness([])
-    h.mode.value = 'beat-this-small'
+    h.mode.value = 'liora'
     const current = await h.startCurrent()
     const preview = timeline(120, 60)
     preview.levels[0][60] = 0.7
@@ -298,7 +326,7 @@ describe('adjacent beat preanalysis scheduling and promotion', () => {
     expect(h.controller.timeline.value).toBeNull()
     expect(h.controller.status.value.phase).toBe('fetching')
     expect(h.cache.size).toBe(0)
-    expect(current.dependencies.getBufferSeconds?.()).toBe(60)
+    expect(current.dependencies.getBufferSeconds?.()).toBe(36)
     expect(h.jobs).toHaveLength(1)
     const verified = timeline(120, 24)
     current.dependencies.onCheckpoint?.(checkpoint(verified, [0]))
@@ -307,11 +335,16 @@ describe('adjacent beat preanalysis scheduling and promotion', () => {
     expect(h.controller.provisionalTimeline.value?.completedRanges).toEqual(preview.completedRanges)
     expect(h.controller.status.value.availableSeconds).toBe(24)
     expect(h.cache.size).toBe(1)
+    current.complete(timeline(120, 90))
+    await flushPromises()
+    expect(h.controller.provisionalTimeline.value).toBeNull()
+    expect(h.controller.timeline.value?.builtUntilSeconds).toBe(90)
+    expect(h.jobs).toHaveLength(1)
   })
 
   it('preserves usable previews after a model failure but clears them on source, mode, retry and cancellation', async () => {
     const h = harness([])
-    h.mode.value = 'beat-this-small'
+    h.mode.value = 'liora'
     const current = await h.startCurrent()
     current.dependencies.onPreview?.(timeline(120, 30))
     current.fail(new Error('模型推理失败'))
@@ -341,7 +374,7 @@ describe('adjacent beat preanalysis scheduling and promotion', () => {
 
   it('keeps background previews invisible until the exact in-flight neighbor is promoted', async () => {
     const h = harness()
-    h.mode.value = 'beat-this-small'
+    h.mode.value = 'liora'
     await h.finishCurrent()
     const neighbor = h.jobs.at(-1)!
     expect(neighbor.source).toBe('/next.mp3')
@@ -1053,34 +1086,34 @@ describe('adjacent beat preanalysis scheduling and promotion', () => {
     expect(h.controller.status.value.phase).not.toBe('error')
   })
 
-  it.each(['beat-this-small'] as const)(
+  it.each(['liora'] as const)(
     'reuses %s adjacent results but isolates the selected model and bounds the cache',
     async (initialMode) => {
       const h = harness([target('next', '/next.mp3', 60)])
       h.mode.value = initialMode
       await h.finishCurrent()
-      const nextSmall = timeline(60)
-      h.jobs[1]!.complete(nextSmall)
+      const nextLiora = timeline(60)
+      h.jobs[1]!.complete(nextLiora)
       await flushPromises()
       h.source.value = '/next.mp3'
       h.controller.start()
       await flushPromises()
-      expect(h.controller.timeline.value).toBe(nextSmall)
+      expect(h.controller.timeline.value).toBe(nextLiora)
       expect(h.jobs).toHaveLength(2)
-      h.mode.value = 'beat-this-standard'
+      h.mode.value = 'basic'
       await flushPromises()
-      expect(h.jobs[2]!.dependencies.modelId).toBe('standard')
+      expect(h.jobs[2]!.dependencies.modelId).toBeUndefined()
       expect(h.controller.timeline.value).toBeNull()
       h.jobs[2]!.complete(timeline(60))
       await flushPromises()
       h.mode.value = initialMode
       await flushPromises()
-      expect(h.controller.timeline.value).toBe(nextSmall)
+      expect(h.controller.timeline.value).toBe(nextLiora)
       expect(h.jobs).toHaveLength(3)
       h.mode.value = 'basic'
       await flushPromises()
-      expect(h.jobs[3]!.dependencies.modelId).toBeUndefined()
-      h.jobs[3]!.complete(timeline(60))
+      expect(h.jobs).toHaveLength(3)
+      expect(h.controller.timeline.value).not.toBe(nextLiora)
       await flushPromises()
       expect(h.cache.size).toBe(3)
       expect(h.maximumInFlight).toBe(1)

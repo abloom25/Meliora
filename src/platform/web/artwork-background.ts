@@ -5,6 +5,21 @@ export interface BackgroundSettings {
   saturation: number
 }
 
+/** Both the Canvas and CSS paths keep the user's resting image. Only the
+ * second layer resolves more detail on accents, never the text on the cover. */
+export function artworkFilters(
+  blur: number,
+  saturation: number,
+  scale = 1,
+): readonly [string, string] {
+  const focusBlur = Math.max(24, blur * 0.46)
+  const focusSaturation = saturation * 1.72
+  return [
+    `blur(${blur * scale}px) saturate(${saturation})`,
+    `blur(${focusBlur * scale}px) saturate(${focusSaturation})`,
+  ]
+}
+
 /** Display-only images may be cross-origin: no readback or export is needed. */
 export function loadBackgroundImage(
   url: string,
@@ -57,6 +72,7 @@ export async function renderBackground(
   const width = Math.max(1, Math.round(settings.width * scale))
   const height = Math.max(1, Math.round(settings.height * scale))
   const padding = Math.ceil(settings.blur * scale * 3)
+  const filters = artworkFilters(settings.blur, settings.saturation, scale)
   const source = document.createElement('canvas')
   source.width = width + padding * 2
   source.height = height + padding * 2
@@ -94,7 +110,22 @@ export async function renderBackground(
       canvas.height = height
       const target = canvas.getContext('2d')
       if (!target) return false
-      target.drawImage(layers[index]!, 0, 0)
+      const layer = layers[index]!
+      target.drawImage(layer, 0, 0)
+      if (index === 1) {
+        // Screen the focused image with itself, then map each channel to 18…199.
+        // The neutral floor keeps black artwork from darkening on accents as
+        // the dimmer fades. No readback is needed, even for cross-origin covers.
+        target.save()
+        target.globalCompositeOperation = 'screen'
+        target.globalAlpha = 0.85
+        target.drawImage(layer, 0, 0)
+        target.globalCompositeOperation = 'source-atop'
+        target.globalAlpha = 0.29
+        target.fillStyle = 'rgb(62 62 62)'
+        target.fillRect(0, 0, width, height)
+        target.restore()
+      }
       return true
     })
   }
@@ -138,9 +169,7 @@ export async function renderBackground(
               width,
               height,
               padding,
-              blur: settings.blur,
-              saturation: settings.saturation,
-              scale,
+              filters,
             },
             [bitmap!],
           )
@@ -163,13 +192,13 @@ export async function renderBackground(
     }
   }
   if (signal.aborted) return false
-  const layers = [false, true].map((bright) => {
+  const layers = filters.map((filter) => {
     const layer = document.createElement('canvas')
     layer.width = width
     layer.height = height
     const target = layer.getContext('2d')
     if (!target || !('filter' in target)) return null
-    target.filter = `blur(${Math.max(0, settings.blur - (bright ? 8 : 0)) * scale}px) saturate(${settings.saturation + (bright ? 0.3 : 0)}) brightness(${bright ? 1.8 : 1})`
+    target.filter = filter
     target.drawImage(source, -padding, -padding)
     return layer
   })

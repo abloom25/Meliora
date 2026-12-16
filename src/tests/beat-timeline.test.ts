@@ -276,6 +276,11 @@ describe('prebuilt DSP beat timeline', () => {
     expect(result.level).toBeCloseTo(0.4)
     expect(result.sustain).toBeCloseTo(0.4)
     expect(sampleBeatTimeline(timeline, 0.25, 2).level).toBeCloseTo(0.3)
+    // Liora reads the three named native columns. Neither spacing nor the blended column selects a style.
+    expect(sampleBeatTimeline(timeline, 0.25, 'gentle').level).toBeCloseTo(0.1)
+    expect(sampleBeatTimeline(timeline, 0.25, 'brightness').level).toBeCloseTo(0.2)
+    expect(sampleBeatTimeline(timeline, 0.25, 'pulse', result)).toBe(result)
+    expect(result.level).toBeCloseTo(0.4)
     expect(sampleBeatTimeline(timeline, 0.25, Number.NaN).level).toBeCloseTo(0.2)
     for (const time of [-1, 1, 99, Number.NaN, Infinity]) {
       expect(sampleBeatTimeline(timeline, time, 1)).toEqual({ level: 0, sustain: 0 })

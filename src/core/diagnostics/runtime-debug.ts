@@ -75,14 +75,13 @@ export function runtimeResourceLabel(url: string): string {
     /\/amll-dev\/amll-ttml-db(?:@|\/)/.test(path)
   )
     return 'AMLL 歌词库'
-  if (/\/models\/beat-this\/small0-/.test(path)) return 'Beat This Small 模型'
-  if (/\/models\/beat-this\/final0-/.test(path)) return 'Beat This 标准模型'
-  if (/\/models\/beat-this\/runtime-/.test(path)) return '节拍推理运行时'
+  if (path.startsWith('/models/liora/vocals-')) return 'Liora 人声权重'
+  if (path.startsWith('/models/liora/engine-')) return 'Liora 引擎'
   if (/(?:^|&)type=playlist(?:&|$)/i.test(query)) return 'Meting 歌单'
   if (/(?:^|&)type=lrc(?:&|$)/i.test(query)) return 'Meting 歌词'
   if (/(?:^|&)type=song(?:&|$)/i.test(query)) return 'Meting 音频'
   if (/(?:^|&)type=pic(?:&|$)/i.test(query)) return 'Meting 封面'
-  if (/\/models\//.test(path) || /\.(onnx|wasm|bin)$/.test(path)) return '模型资源'
+  if (/\/models\//.test(path) || /\.(wasm|bin)$/.test(path)) return '模型资源'
   if (/\.(mp3|flac|wav|ogg|m4a|aac|opus)$/.test(path)) return '音频资源'
   if (/\.(png|jpe?g|webp|gif|svg|avif|ico)$/.test(path)) return '图片资源'
   if (/\.(m?js|ts)$/.test(path)) return '脚本资源'

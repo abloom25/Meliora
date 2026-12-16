@@ -10,6 +10,7 @@
     type BeatSchedulerDebug,
   } from '../core/analysis/beat-debug'
   import { continuousBeatCoverage } from '../core/analysis/beat-scheduling'
+  import { LIORA_STYLES } from '../core/analysis/liora'
   import {
     normalizeBeatRanges,
     type BeatBuildStatus,
@@ -217,13 +218,10 @@
   })
   const modeLabel = computed(() => {
     const mode = props.beat?.mode ?? props.scheduler?.mode ?? props.analysisMode
-    return mode === 'basic'
-      ? '基础模式'
-      : mode === 'beat-this-small'
-        ? 'Beat This! Small'
-        : mode === 'beat-this-standard'
-          ? 'Beat This! 标准版'
-          : '模式未获取'
+    if (mode === 'basic') return '基础模式'
+    if (mode !== 'liora') return '模式未获取'
+    const style = props.beat?.lioraStyle
+    return style ? `Liora · 流光 · ${LIORA_STYLES[style].label}` : 'Liora · 流光'
   })
   const outputLabel = computed(() =>
     current.value ? reasonLabels[current.value.reason] : '等待实际输出样本',
@@ -467,8 +465,8 @@
                 <dd>{{ fixed(current?.delayMs, 0) }}<small v-if="current"> ms</small></dd>
               </div>
               <div>
-                <dt>亮度倍率</dt>
-                <dd>{{ fixed(brightness, 2) }}×</dd>
+                <dt>节奏强度</dt>
+                <dd>{{ fixed(brightness * 100, 0) }}%</dd>
               </div>
               <div>
                 <dt>原始 level / sustain</dt>
@@ -489,7 +487,9 @@
                 <dd>{{ current ? (current.canHighlight ? '是' : '否') : '未获取' }}</dd>
               </div>
             </dl>
-            <p class="debug-note">曲线为送入背景的实际值；亮度倍率由背景渲染时叠加。</p>
+            <p class="debug-note">
+              曲线显示背景收到的电平。节奏强度控制清晰度、色彩和明暗的变化幅度。
+            </p>
           </section>
 
           <section class="debug-section" aria-label="高亮响应时序">
@@ -580,29 +580,28 @@
                 <dd>{{ fixed(buildMetrics.inferenceMs, 0) }} ms</dd>
               </div>
               <div>
-                <dt>本轮 PCM / 压缩音频</dt>
+                <dt>PCM 缓冲 / 读取音频</dt>
                 <dd>
                   {{ fixed((buildMetrics.pcmBytes ?? 0) / 1048576, 2) }} /
                   {{ fixed((buildMetrics.encodedBytes ?? 0) / 1048576, 2) }} MiB
                 </dd>
               </div>
-              <div v-if="buildMetrics.featureResidentBytes !== undefined">
-                <dt>本曲频谱驻留 / 峰值</dt>
-                <dd>
-                  {{ fixed(buildMetrics.featureResidentBytes / 1048576, 2) }} /
-                  {{ fixed((buildMetrics.featurePeakResidentBytes ?? 0) / 1048576, 2) }} MiB
-                </dd>
+              <div v-if="buildMetrics.codec">
+                <dt>解码方式</dt>
+                <dd>{{ buildMetrics.codec }}</dd>
               </div>
-              <div v-if="buildMetrics.featureInputBytes !== undefined">
-                <dt>单窗推理输入</dt>
-                <dd>{{ fixed(buildMetrics.featureInputBytes / 1048576, 2) }} MiB</dd>
+              <div v-if="buildMetrics.firstOutputMs !== undefined">
+                <dt>首段高亮</dt>
+                <dd>{{ fixed(buildMetrics.firstOutputMs, 0) }} ms</dd>
+              </div>
+              <div v-if="buildMetrics.engineBytes !== undefined">
+                <dt>Liora 线性内存</dt>
+                <dd>{{ fixed(buildMetrics.engineBytes / 1048576, 2) }} MiB</dd>
               </div>
             </dl>
             <p class="debug-note">
-              仅记录本曲本模式最近一轮；并行阶段耗时不能相加。缓存首次可用从本轮启动计时；0 ms
-              表示该阶段未执行或耗时不足 1 ms。PCM 和压缩音频是本轮使用的缓冲大小，不代表进程内存。
-              频谱驻留仅计当前歌曲分页缓存，单窗推理输入另列，不含其他歌曲、模型、FFT
-              和推理运行时分配。
+              仅记录本曲最近一轮。并行阶段耗时不能相加。流式解码显示本轮处理过的最大 PCM
+              块和累计音频读取量，另列引擎内存。浏览器和解码器内部开销未计入。
             </p>
           </section>
 

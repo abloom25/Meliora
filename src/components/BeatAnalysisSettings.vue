@@ -1,8 +1,10 @@
 <script setup lang="ts">
   import SegmentedControl from './SegmentedControl.vue'
+  import SettingSlider from './SettingSlider.vue'
+  import { BEAT_FLASH_RATE_STEPS, sanitizeBeatFlashRate } from '../core/analysis/beat-envelope'
+  import { LIORA_STYLES, type LioraStyle } from '../core/analysis/liora'
   import { Check, Download, LoaderCircle, RotateCcw, Trash2, X } from '@lucide/vue'
   import { computed, onMounted, ref, watch } from 'vue'
-  import { BEAT_THIS_MODELS } from '../core/analysis/beat-this-models'
   import { continuousBeatCoverage } from '../core/analysis/beat-scheduling'
   import type {
     BeatBuildStatus,
@@ -10,19 +12,35 @@
     BeatTimeRange,
   } from '../core/analysis/beat-timeline'
   import type { BeatAnalysisMode } from '../core/types'
-  import { useBeatThisModels } from '../platform/web/useBeatThisModels'
+  import { useLioraModel } from '../platform/web/useLioraModel'
   import { usePlayerStore } from '../stores/player'
 
   const props = defineProps<{ status?: BeatBuildStatus }>()
   const emit = defineEmits<{ retry: [] }>()
   const store = usePlayerStore()
-  const models = useBeatThisModels()
+  const model = useLioraModel()
   const selectedMode = ref<BeatAnalysisMode>(store.settings.beatAnalysisMode)
   const modeOptions = [
     { value: 'basic', label: '基础模式' },
-    { value: 'beat-this-small', label: 'Small' },
-    { value: 'beat-this-standard', label: '标准版' },
+    { value: 'liora', label: 'Liora · 流光' },
   ] as const
+  const styleHints: Record<LioraStyle, string> = {
+    gentle: '突出少数重音，光线缓缓淡出。',
+    brightness: '随伴奏的强弱起伏，在重音处亮起。',
+    pulse: '紧跟主拍和拍间细节，弱拍也会亮起。',
+  }
+  // 闪烁频率滑块:档位吸附,滑块值是档位下标,存储的是每拍闪烁次数
+  const BEAT_FLASH_RATE_LABELS = ['每 2 拍', '每拍', '每半拍', '每 ¼ 拍'] as const
+  const beatFlashRateIndex = computed({
+    get: () => BEAT_FLASH_RATE_STEPS.indexOf(sanitizeBeatFlashRate(store.settings.beatFlashRate)),
+    set: (index: number) => {
+      const clamped = Math.max(0, Math.min(BEAT_FLASH_RATE_STEPS.length - 1, Math.round(index)))
+      store.settings.beatFlashRate = BEAT_FLASH_RATE_STEPS[clamped] ?? 1
+    },
+  })
+  const beatFlashRateLabel = computed(
+    () => BEAT_FLASH_RATE_LABELS[beatFlashRateIndex.value] ?? BEAT_FLASH_RATE_LABELS[1],
+  )
   const modelDetailsRef = ref<HTMLElement | null>(null)
 
   function holdModelDetailsHeight(element: Element): void {
@@ -43,33 +61,15 @@
   const activeModeLabel = computed(
     () => modeOptions.find((option) => option.value === store.settings.beatAnalysisMode)?.label,
   )
-  const selectedModelId = computed(() => {
-    if (selectedMode.value === 'beat-this-small') return 'small'
-    if (selectedMode.value === 'beat-this-standard') return 'standard'
-    return null
-  })
-  const selectedModel = computed(() =>
-    selectedModelId.value ? BEAT_THIS_MODELS[selectedModelId.value] : null,
-  )
-  const modelState = computed(() =>
-    selectedModelId.value ? models.status.value[selectedModelId.value] : null,
-  )
+  const modelState = model.status
   const modelProgress = computed(() =>
     Math.round(Math.max(0, Math.min(1, modelState.value?.progress ?? 0)) * 100),
   )
   const selectedIsActive = computed(() => selectedMode.value === store.settings.beatAnalysisMode)
   const usesModel = computed(() => store.settings.beatAnalysisMode !== 'basic')
-  const modelSize = computed(() =>
-    selectedModel.value ? `${(selectedModel.value.downloadBytes / 1_000_000).toFixed(1)} MB` : '',
-  )
-  const runtimeSize = `${(models.runtimeBytes / 1_000_000).toFixed(1)} MB`
-  const anotherDownload = computed(() =>
-    (['small', 'standard'] as const).some(
-      (id) => id !== selectedModelId.value && models.status.value[id].phase === 'downloading',
-    ),
-  )
+  const modelSize = `${(model.downloadBytes / 1_000_000).toFixed(1)} MB`
   const modelStatusLabel = computed(() => {
-    switch (modelState.value?.phase) {
+    switch (modelState.value.phase) {
       case 'checking':
         return '正在检查本机模型'
       case 'downloading':
@@ -90,34 +90,31 @@
     () => store.settings.beatAnalysisMode,
     (mode) => (selectedMode.value = mode),
   )
-  onMounted(() => void models.initialize())
+  onMounted(() => void model.initialize())
 
   function selectMode(mode: BeatAnalysisMode): void {
     selectedMode.value = mode
-    if (mode === 'basic' || modelState.value?.phase === 'ready') {
+    if (mode === 'basic' || modelState.value.phase === 'ready') {
       store.settings.beatAnalysisMode = mode
     }
   }
 
   function downloadModel(): void {
-    const id = selectedModelId.value
-    if (id) void models.download(id)
+    if (selectedMode.value === 'liora') void model.download()
   }
 
   function cancelDownload(): void {
-    const id = selectedModelId.value
-    if (id) models.cancel(id)
+    model.cancel()
   }
 
   function enableModel(): void {
-    if (modelState.value?.phase === 'ready') store.settings.beatAnalysisMode = selectedMode.value
+    if (modelState.value.phase === 'ready') store.settings.beatAnalysisMode = selectedMode.value
   }
 
   function removeModel(): void {
-    const id = selectedModelId.value
-    if (!id) return
+    if (selectedMode.value !== 'liora') return
     if (selectedIsActive.value) store.settings.beatAnalysisMode = 'basic'
-    void models.remove(id)
+    void model.remove()
   }
 
   const state = computed<BeatBuildStatus>(
@@ -272,12 +269,17 @@
   })
   const detailLabel = computed(() => {
     if (state.value.error) return state.value.error
-    if (state.value.phase === 'ready') return '拖动进度或切换闪烁频率，无需重新分析'
+    if (state.value.phase === 'ready') {
+      if (!selectedIsActive.value) return '当前歌曲的基础高亮已就绪'
+      return usesModel.value
+        ? '拖动进度或切换高亮风格，无需重新分析'
+        : '拖动进度或切换闪烁频率，无需重新分析'
+    }
     if (state.value.phase === 'buffered')
       return store.isPlaying ? '接近已准备区间末端时自动续建' : '已保留分析结果，继续播放后按需续建'
     if (state.value.phase === 'analysing')
       return usesModel.value
-        ? '已算好的基础结果会先用于高亮，模型完成后接管；进度仅统计模型结果'
+        ? '先显示已算好的基础高亮，Liora 就绪后接管。进度只统计 Liora 的结果。'
         : '根据播放位置与分析速度，优先准备即将播放的部分'
     if (busy.value) return '正在准备音频，当前位置就绪后开始高亮'
     return '播放后优先分析当前位置，分段就绪即开始高亮'
@@ -359,97 +361,130 @@
         @enter-cancelled="holdModelDetailsHeight"
       >
         <div :key="selectedMode" class="beat-mode-detail">
-          <div v-if="selectedModel && modelState" class="beat-model-card">
+          <div v-if="selectedMode === 'liora'" class="beat-model-card">
             <div class="beat-analysis-heading">
-              <strong>{{ selectedModel.label }}</strong>
-              <span class="beat-analysis-size">下载 {{ modelSize }}</span>
-            </div>
-            <p class="beat-analysis-detail">
-              {{
-                selectedModelId === 'small' ? '轻量模型，优先推荐' : '更完整的模型，分析更耗时'
-              }}；结合原有算法控制高亮强弱。
-            </p>
-            <p class="beat-analysis-detail">
-              首次下载另需 {{ runtimeSize }} 运行组件，两个模型共用。
-            </p>
-            <p class="beat-analysis-status beat-model-status" role="status" aria-live="polite">
-              <LoaderCircle
-                v-if="['checking', 'downloading', 'removing'].includes(modelState.phase)"
-                class="beat-analysis-spinner"
-                :size="13"
-                aria-hidden="true"
-              />
-              <span>{{ modelStatusLabel }}</span>
-            </p>
-            <div class="beat-model-controls">
-              <div
-                v-if="modelState.phase === 'downloading'"
-                class="beat-analysis-progress beat-model-progress"
-                role="progressbar"
-                aria-label="模型下载进度"
-                :aria-valuenow="modelProgress"
-                :aria-valuemin="0"
-                :aria-valuemax="100"
+              <strong>Liora 0.1</strong>
+              <span class="beat-analysis-size"
+                >{{ modelState.phase === 'ready' ? '本机' : '下载' }} {{ modelSize }}</span
               >
-                <span :style="{ width: `${modelProgress}%` }" />
+            </div>
+            <p class="beat-analysis-detail">在本机分离人声，让背景随伴奏的强弱起伏。</p>
+            <div class="liora-style">
+              <div class="beat-analysis-heading">
+                <strong>高亮风格</strong>
+                <span class="beat-analysis-size">{{
+                  selectedIsActive ? '即时切换' : '启用后生效'
+                }}</span>
               </div>
-              <div class="beat-analysis-actions">
+              <SegmentedControl
+                class="beat-analysis-modes"
+                :value="store.settings.lioraStyle"
+                role="group"
+                aria-label="Liora 高亮风格"
+                slide
+              >
                 <button
-                  v-if="modelState.phase === 'missing' || modelState.phase === 'error'"
-                  class="beat-analysis-action"
+                  v-for="(style, key) in LIORA_STYLES"
+                  :key="key"
                   type="button"
-                  :disabled="anotherDownload"
-                  @click="downloadModel"
+                  :data-liora-style="key"
+                  :aria-pressed="store.settings.lioraStyle === key"
+                  :title="styleHints[key]"
+                  @click="store.settings.lioraStyle = key"
                 >
-                  <Download :size="14" aria-hidden="true" />
-                  {{
-                    modelProgress > 0
-                      ? '继续下载'
-                      : modelState.phase === 'error'
-                        ? '重试下载'
-                        : '下载模型'
-                  }}
+                  {{ style.label }}
                 </button>
-                <button
+              </SegmentedControl>
+              <p class="beat-analysis-detail" aria-live="polite">
+                {{ styleHints[store.settings.lioraStyle] }}
+              </p>
+            </div>
+            <div
+              class="beat-model-management"
+              :class="{ active: selectedIsActive && modelState.phase === 'ready' }"
+            >
+              <p class="beat-analysis-status beat-model-status" role="status" aria-live="polite">
+                <LoaderCircle
+                  v-if="['checking', 'downloading', 'removing'].includes(modelState.phase)"
+                  class="beat-analysis-spinner"
+                  :size="13"
+                  aria-hidden="true"
+                />
+                <span>{{ modelStatusLabel }}</span>
+              </p>
+              <div class="beat-model-controls">
+                <div
                   v-if="modelState.phase === 'downloading'"
-                  class="beat-analysis-action"
-                  type="button"
-                  @click="cancelDownload"
+                  class="beat-analysis-progress beat-model-progress"
+                  role="progressbar"
+                  aria-label="模型下载进度"
+                  :aria-valuenow="modelProgress"
+                  :aria-valuemin="0"
+                  :aria-valuemax="100"
                 >
-                  <X :size="14" aria-hidden="true" />取消下载
-                </button>
-                <template
-                  v-if="
-                    modelState.phase === 'ready' ||
-                    modelState.phase === 'error' ||
-                    (modelState.phase === 'missing' && modelProgress > 0)
-                  "
-                >
+                  <span :style="{ width: `${modelProgress}%` }" />
+                </div>
+                <div class="beat-analysis-actions">
                   <button
-                    v-if="modelState.phase === 'ready' && !selectedIsActive"
+                    v-if="modelState.phase === 'missing' || modelState.phase === 'error'"
                     class="beat-analysis-action"
                     type="button"
-                    @click="enableModel"
+                    @click="downloadModel"
                   >
-                    <Check :size="14" aria-hidden="true" />启用模型
+                    <Download :size="14" aria-hidden="true" />
+                    {{
+                      modelProgress > 0
+                        ? '继续下载'
+                        : modelState.phase === 'error'
+                          ? '重试下载'
+                          : '下载模型'
+                    }}
                   </button>
-                  <button class="beat-analysis-action" type="button" @click="removeModel">
-                    <Trash2 :size="14" aria-hidden="true" />删除模型
+                  <button
+                    v-if="modelState.phase === 'downloading'"
+                    class="beat-analysis-action"
+                    type="button"
+                    @click="cancelDownload"
+                  >
+                    <X :size="14" aria-hidden="true" />取消下载
                   </button>
-                </template>
+                  <template
+                    v-if="
+                      modelState.phase === 'ready' ||
+                      modelState.phase === 'error' ||
+                      (modelState.phase === 'missing' && modelProgress > 0)
+                    "
+                  >
+                    <button
+                      v-if="modelState.phase === 'ready' && !selectedIsActive"
+                      class="beat-analysis-action"
+                      type="button"
+                      @click="enableModel"
+                    >
+                      <Check :size="14" aria-hidden="true" />启用模型
+                    </button>
+                    <button class="beat-analysis-action" type="button" @click="removeModel">
+                      <Trash2 :size="14" aria-hidden="true" />删除模型
+                    </button>
+                  </template>
+                </div>
               </div>
+              <p v-if="!selectedIsActive" class="beat-analysis-detail">
+                下载后点击「启用模型」即可切换。
+              </p>
             </div>
-            <p v-if="!selectedIsActive" class="beat-analysis-detail">
-              {{
-                anotherDownload
-                  ? '另一个模型正在下载，可切换回该模型取消。'
-                  : '下载完成后点击启用；当前模式保持不变。'
-              }}
-            </p>
           </div>
-          <p v-else class="beat-analysis-detail beat-basic-detail">
-            无需下载模型，使用原有节奏算法。
-          </p>
+          <template v-else>
+            <p class="beat-analysis-detail beat-basic-detail">无需下载模型，使用原有节奏算法。</p>
+            <SettingSlider
+              v-model="beatFlashRateIndex"
+              class="beat-basic-rate"
+              label="闪烁频率"
+              :value-text="beatFlashRateLabel"
+              :min="0"
+              :max="BEAT_FLASH_RATE_STEPS.length - 1"
+            />
+          </template>
         </div>
       </Transition>
     </div>
@@ -632,8 +667,25 @@
   .beat-model-card .beat-analysis-heading strong {
     font-size: 0.72rem;
   }
+  .beat-model-management {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  .beat-model-management.active {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 8px;
+  }
+  .beat-model-management.active .beat-model-controls {
+    padding-top: 0;
+  }
+  .beat-model-management.active .beat-analysis-actions {
+    margin-top: 0;
+  }
   .beat-model-status {
-    margin-top: 8px !important;
     min-block-size: 2.1em;
   }
   .beat-model-controls {
@@ -644,6 +696,12 @@
     position: absolute;
     inset: 0 0 auto;
     block-size: 4px !important;
+  }
+  .liora-style {
+    margin-top: 12px;
+  }
+  .beat-basic-rate {
+    margin-top: 12px;
   }
   .beat-basic-detail {
     margin-top: 10px !important;

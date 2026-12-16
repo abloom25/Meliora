@@ -591,7 +591,16 @@ describe('player settings migration', () => {
     ).toBe('basic')
   })
 
-  it.each(['beat-this-small', 'beat-this-standard'] as const)(
+  it.each(['beat-this-small', 'beat-this-standard'])(
+    'retires %s without enabling downloads',
+    (old) => {
+      expect(
+        migrateSettings({ beatAnalysisMode: old as PlayerSettings['beatAnalysisMode'] })
+          .beatAnalysisMode,
+      ).toBe('basic')
+    },
+  )
+  it.each(['liora'] as const)(
     'preserves manually selected %s across settings loads and unrelated resets',
     (selectedMode) => {
       expect(migrateSettings({ beatAnalysisMode: selectedMode }).beatAnalysisMode).toBe(
@@ -604,6 +613,44 @@ describe('player settings migration', () => {
       expect(store.settings.beatAnalysisMode).toBe(selectedMode)
       store.resetSettings(['beatAnalysisMode'])
       expect(store.settings.beatAnalysisMode).toBe('basic')
+    },
+  )
+
+  it('defaults missing or invalid Liora styles to the native brightness curve, independent of density', () => {
+    for (const lioraStyle of [undefined, null, 0.5, 2, 4, 'blend', 'constructor', {}]) {
+      const saved = migrateSettings({
+        beatAnalysisMode: 'liora',
+        beatFlashRate: 4,
+        lioraStyle: lioraStyle as PlayerSettings['lioraStyle'],
+      })
+      expect(saved.lioraStyle).toBe('brightness')
+      expect(saved.beatFlashRate).toBe(4)
+    }
+  })
+
+  it.each(['gentle', 'brightness', 'pulse'] as const)(
+    'remembers %s independently when changing analysis modes and resetting the background',
+    async (style) => {
+      vi.useFakeTimers()
+      const store = usePlayerStore()
+      store.settings.lioraStyle = style
+      store.settings.beatFlashRate = 2
+      store.settings.beatAnalysisMode = 'liora'
+      store.resetSettings(['volume'])
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(210)
+      activateTestPinia()
+      const restored = usePlayerStore()
+      expect(restored.settings).toMatchObject({
+        beatAnalysisMode: 'liora',
+        lioraStyle: style,
+        beatFlashRate: 2,
+      })
+      restored.settings.beatAnalysisMode = 'basic'
+      expect(restored.settings.lioraStyle).toBe(style)
+      restored.resetSettings(['lioraStyle'])
+      expect(restored.settings.lioraStyle).toBe('brightness')
+      expect(restored.settings.beatFlashRate).toBe(2)
     },
   )
 

@@ -4,7 +4,7 @@
 
 # Meliora
 
-**沉浸式 · 视听一体的网页音乐播放器**
+**可自托管的网页音乐播放器，支持逐字歌词、专辑连播和随节拍变化的封面背景。**
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg?style=flat-square)](LICENSE)
 [![Vue 3](https://img.shields.io/badge/Vue-3.5-42b883?style=flat-square&logo=vue.js&logoColor=white)](https://vuejs.org/)
@@ -13,7 +13,7 @@
 [![PWA](https://img.shields.io/badge/PWA-Ready-5a0fc8?style=flat-square&logo=pwa&logoColor=white)](https://web.dev/progressive-web-apps/)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](CONTRIBUTING.md)
 
-[特性](#-特性) · [快速开始](#-快速开始) · [管理后台](#-管理后台) · [快捷键](#-快捷键) · [部署](#-部署) · [开发](#-开发) · [路线图](ROADMAP.md)
+[特性](#features) · [快速开始](#quick-start) · [管理后台](#admin) · [快捷键](#shortcuts) · [部署](#deployment) · [开发](#development) · [路线图](ROADMAP.md)
 
 [在线预览](https://music.abloom.site) · [反馈问题](https://github.com/abloom25/Meliora/issues) · [贡献指南](CONTRIBUTING.md)
 
@@ -21,134 +21,99 @@
 
 ---
 
+<a id="features" name="features"></a>
+
 ## ✨ 特性
 
-### 视听一体
+### 曲库与专辑
 
-- 🎨 **滚动节拍预分析**:默认基础模式,沿用 HPSS 节奏包络。开播后在浏览器 Worker 中优先构建当前位置前方的一段;
-  分段就绪即开始高亮,缓冲够用便暂停计算,继续播放或拖动进度后从已有窗口续建,支持四档闪烁密度与延迟微调。
-  当前歌曲优先,空闲时串行准备上一首/下一首的开头,切歌复用已完成结果;常听歌曲的已完成窗口可保存在本机并续建。
-- 🥁 **可选增强模型**:设置中可选择 Beat This! Small 或标准版,由用户手动下载启用,模型保存在本机;
-  模型预测节拍位置,原算法提供闪光强度与持续声部,无需后端推理。Small 约 12.7 MB,标准版约 85.3 MB,
-  首次使用另需约 28.3 MB 共享运行组件;可删除本机模型并随时切回基础模式。
-- 💾 **预分析资源范围**:只有 DSP/模型计算按窗口滚动,音频仍需整曲下载和解码,首次分析可能额外读取一次音频。
-  音频内容校验后优先恢复持久缓存,覆盖当前缓冲需求时跳过解码与模型准备;频谱使用有容量上限的窗口缓存。
-  当前限制为时长不超过 10 分钟、文件不超过 64 MiB;无法完整读取的流媒体跳过高亮,播放不受影响。
-- 🌈 **动态背景**:封面模糊渲染 + 可调节模糊/饱和度/节奏亮度,支持关闭
-- 🎵 **零延迟切歌**:三 Audio 池 + 预加载槽 + 平滑切歌淡入淡出
-- 🎚️ **智能混音**：在「设置 → 播放」开启，配合预加载自动衔接两首歌。播放器依据曲尾和下一首开头的节拍与能量选择交叠长度，用等功率曲线过渡，保留原速。检测到首尾静音时可略过其中一部分；分析不足时采用短交叠，下一首尚未就绪时等到自然播完。
+- 点击曲库顶部的名称即可**切换歌单或专辑**，也可浏览「全部歌曲」和本地音乐。歌单和当前列表内的歌曲均可搜索。多个来源分别加载，先就绪的曲目可以先听。
+- 要**按专辑曲序连播**，先开启「设置 → 播放 → 预加载前后歌曲」。在顺序播放或列表循环下，遇到专辑曲序中相邻的两首时，播放器会优先按原曲边界无缝衔接。下一首尚未就绪时，当前曲目会正常播完。
+- 右键点击或长按歌曲，可以**收藏、加入队列或设为下一首**。本机会保存队列、当前曲目和进度，下次打开时可从上次的位置继续听。
 
-### 歌词体验
+### 播放与音效
 
-- 📜 **逐字歌词**:接入 [AMLL TTML DB](https://github.com/amll-dev/amll-ttml-db) 社区逐词歌词库,英文按词、中文按字随演唱推进点亮;
-  网易云与 QQ 曲目还会按歌曲 ID 获取平台原生 YRC/QRC,保留翻译与罗马音。
-  三源并行、先到先显示,优先采用 AMLL,其次平台逐字歌词,没有逐字数据时回落为整行高亮;
-  也支持增强型 LRC
-- 🎭 **对唱与和声**:对唱双声部左右分栏同时高亮,背景和声在所属句子唱到时从下沿探出、唱完收回
-- 🌊 **弹簧牵引滚动**:每行一根弹簧、沿运动方向逐行错峰起步,换行与拖动进度条都不会顿挫;
-  可调弹簧松紧、字号,支持译文与罗马音
-- 🔍 **进度条歌词预览**:悬停进度条即可看到该时刻的歌词,含对唱、和声与逐字进度快照(设置中开启)
-- ℹ️ **歌曲信息**:设置中显示歌曲、歌手、专辑、时长和实际歌词来源;异步加载使用占位与淡入过渡
-- 🪟 **歌词小窗**:Document Picture-in-Picture 独立浮窗,支持在外部应用时查看歌词
-- ⚡ **歌词性能**:长歌词按可见范围挂载,时间轴与布局局部更新;普通歌词等待时间边界,逐字扫光时才逐帧刷新,
-  暂停或页面隐藏时停止相应任务,歌词小窗使用独立调度。歌词请求优先保障当前播放,取消过期预加载。
+- **播放模式**包括顺序播放、列表循环、单曲循环和随机播放。可预加载前后歌曲、开启平滑切歌，并选择在加载失败时自动跳到下一首。网络中断时会保留进度并尝试恢复。
+- 在「设置 → 播放」开启预加载和**智能混音**后，自动续播会根据两首歌首尾的节拍和能量选择交叠长度，以原速淡入淡出。遇到首尾静音可略过一部分，分析不足时使用较短的过渡。
+- **响度均衡**会调低偏响的曲目。开启「按专辑均衡」后，同一张专辑共用增益，保留曲目之间原有的强弱变化。也可以用 10 频段均衡器或预设调整音色。
+- **定时关闭**可设 5～90 分钟倒计时。到时可以立即暂停，也可以听完当时的曲目或队列里连续的同专辑曲目。选择「听完本曲」或「听完本专辑」时也可取消倒计时，直接按所选方式停止。
 
-歌词显示与动画效果参考了 [Apple Music-like Lyrics（AMLL）](https://github.com/amll-dev/applemusic-like-lyrics)
-的实现思路,包括弹簧滚动、逐字高亮、对唱与和声,以及前奏和间奏的三点等待动画,并结合 Meliora 的布局与渲染方式进行了适配。
+### 歌词与分享
 
-### 播放控制
+- **逐字歌词**优先采用 AMLL TTML 社区版本，其次采用网易云 YRC 或 QQ 音乐 QRC，也支持增强型 LRC。只有逐行时间信息时，按行高亮。在「设置 → 歌词 → 本曲歌词」可以预览、切换或刷新可用来源。
+- 歌词偏早或偏晚时，可以在**时间校准**里按 0.1 秒微调，也可以用「听一句校准」，在听到选中句子的开头时点击「这句现在开始」。校准只作用于本曲的当前歌词源。
+- **歌词面板**支持对唱分栏、背景和声、译文、罗马音，以及可调松紧的弹簧滚动。长歌词只渲染可见区域附近的行。开启进度条歌词预览后，悬停即可预览对应时刻。支持 Document Picture-in-Picture 的浏览器还可以打开独立歌词小窗，单独调整字号。
+- 打开「分享 → 分享歌词」，或在触屏上长按歌词行，最多可选 6 句制作**歌词卡片**。卡片可附译文、下载为 PNG，也可在浏览器支持时复制或分享图片。
+- 有时间信息的选段可复制为**片段链接**，或命名后存入「设置 → 歌词 → 片段书签」。打开片段链接后按播放键即可试听，到选段末尾会暂停。
 
-- 🎚️ **内置均衡器**:10 频段增益调节 + 预设方案
-- ⏰ **定时关闭**:倒计时自动停止播放
-- 🔀 **播放模式**:顺序 / 随机 / 单曲循环
-- ⏭️ **自动跳过**:加载失败自动跳到下一首
-- 📊 **本机听歌统计**:按实际播放时长记录有效播放次数,常听歌曲可复用节拍缓存;设置中可查看和清除统计及缓存
+### 节奏与外观
 
-### 沉浸模式
+- **动态封面背景**以你设置的模糊度和饱和度为基准。开启「节奏闪光」后，背景色彩和明暗随音乐起伏，重音处轮廓更清晰。用「节奏强度」控制变化幅度，用「闪光延迟」微调时机。关闭动态封面背景后，仍可让主题色光晕跟随音乐。
+- 基础模式默认在浏览器 Worker 中用 HPSS 分析节奏，可调「闪烁频率」。在「设置 → 外观 → 节奏识别」中选择 **Liora · 流光**，手动下载约 10.1 MB 并启用后，播放器会在本机分离人声，让背景跟随伴奏。高亮风格可选「轻柔」「律动」（默认）或「跟拍」，切换时无需重新分析。可随时切回基础模式或删除模型。
+- **节拍预分析**在支持分段解码的浏览器中边读边算，优先处理当前播放位置前方的片段，拖动进度条后跟随新位置，空闲时再准备相邻曲目。流式分析支持最长 1 小时、最大 512 MiB 的音源。浏览器或格式不支持时，会在 10 分钟和 64 MiB 以内尝试兼容解码。分析失败不影响播放。
+- 播放器支持**全屏与紧凑横屏布局**，移动端操作有触感反馈。可设置闲置 30 秒后隐藏上下控件，也会尊重系统的减少动态效果偏好。
 
-- 📱 **全屏模式**:一键占满整个屏幕
-- 👻 **自动隐藏**:鼠标闲置 30 秒后只保留歌曲内容
-- 📳 **触感反馈**:移动端切歌/操作轻震动
+### 本机记录与平台集成
 
-### 平台集成
+- 在「设置 → 更多」可查看**听歌统计**，或分别管理歌词、节拍分析与模型缓存。节拍缓存可调整容量、按曲清理或优先保留指定曲目。
+- 开启**多标签页协调**后，只有一个页面出声。开启「同步所有标签页播放」后，可从任意页面控制同一首歌和进度。开启自动性能调整后，遇到卡顿或缓冲会降低背景动效与预分析负担。
+- **PWA** 支持安装到桌面和离线启动，在线播放仍需可用的音源。可通过锁屏或系统媒体控件控制播放。分享整首歌曲时，可调起系统分享面板或复制分享信息。
 
-- 📲 **PWA 安装**:可添加到桌面,支持离线启动
-- 🔒 **MediaSession**:锁屏 / 控制中心播放控制
-- 🔗 **歌曲分享**:Web Share API 分享当前曲目
-
-### 曲库管理
-
-- 🌐 **歌单与专辑**：在后台「歌单与专辑」选择类型和平台，填写公开歌单或专辑 ID。网易云专辑使用数字 ID，QQ 音乐专辑支持数字 ID 或专辑链接中的 MID。名称、封面和专辑曲序自动从平台获取，播放与歌词沿用已配置的公开 Meting 接口。
-- ⏳ **渐进加载**:已就绪的来源先显示,较慢来源继续加载,保留正在播放的曲目
-- 💾 **本地音乐**:上传音频/封面/歌词,自动合并去重
-- ⚙️ **可视化管理**:完整的 Web 管理后台,无需编辑代码
-
-### 无障碍
-
-- ♿ `prefers-reduced-motion` 支持
-- ⌨️ 完整键盘快捷键 + focus trap
-- 🎨 颜色 + 图标双重状态提示
+歌词显示与动画参考了 [Apple Music-like Lyrics（AMLL）](https://github.com/amll-dev/applemusic-like-lyrics) 的弹簧滚动、逐字高亮、对唱与和声，以及前奏和间奏的等待动画。
 
 ---
+
+<a id="quick-start" name="quick-start"></a>
 
 ## 🚀 快速开始
 
+需要 Node.js 22+ 和 pnpm 11.5.3+。首次在项目根目录运行以下命令，即可在本地体验播放器和管理后台。
+
 ```powershell
 pnpm install
-pnpm dev          # 仅前端(5175)
-pnpm dev:full     # 前端 + 后端模拟(5175 + 8788)
+if (!(Test-Path .dev.vars)) { Copy-Item .dev.vars.example .dev.vars }
+pnpm dev:full
 ```
 
-需要 Node 22+ 与 pnpm 11.5.3+。
+打开 [本地播放器](http://localhost:5175/) 或[本地管理后台](http://localhost:5175/admin)。Vite 提供页面，并将 `/api/*` 请求转发到 8788 端口的 Wrangler Pages Functions。默认示例使用 `DEVELOPMENT=true`，可以在本地设置管理员密码、添加曲库并保存配置。配置同步方式见[本地配置同步](#local-config)。
 
-- `pnpm dev`:仅启动 Vite 前端开发服务器,默认端口 5175,适合纯 UI 开发
-- `pnpm dev:full`:同时启动 Vite + Wrangler Pages Functions 本地模拟,`/api/*` 请求代理到 8788 端口,可完整测试管理后台(含 `/setup` 初始化流程)。Wrangler 使用 `.wrangler/pages-dev-static` 临时静态目录启动本地 Functions,静态页面仍由 Vite 提供,不依赖 `dist` 是否存在或是否最新。
-
-本地后端可使用开发模式(`.dev.vars` 中 `DEVELOPMENT=true`),配置和密码不持久化,重启即重置。复制 [.dev.vars.example](.dev.vars.example) 为 `.dev.vars` 并填入真实 GitHub Token、关闭 `DEVELOPMENT` 后可测试完整流程。
-
-平台原生逐字歌词使用同源 `/api/lyrics` 接口,本地测试需启动 `pnpm dev:full`。
-该接口沿用现有 API 环境检查与 `ADMIN_DISABLED` 开关;纯静态部署或 API 被关闭时,播放器仍使用 AMLL 与普通歌词。
-浏览器会缓存命中结果 24 小时、明确未命中结果 15 分钟,网络故障不记为未命中。
+只开发前端界面时，运行 `pnpm dev` 即可。测试专辑曲序、歌单详情、平台原生逐字歌词或管理后台时，使用 `pnpm dev:full`。浏览器会将已找到的原生歌词缓存 24 小时，明确未命中缓存 15 分钟。
 
 ---
+
+<a id="admin" name="admin"></a>
 
 ## ⚙️ 管理后台
 
-访问 `https://你的域名/admin` 进入管理后台。
-
 ### 首次使用
 
-部署后首次访问 `/admin` 会进入 `/setup` 页面,设置管理员密码即可。密码经 PBKDF2 哈希后存储,后续可在后台「安全」页面修改。
+部署后访问站点的 `/admin`。首次打开会在该页面显示初始化表单，设置管理员密码后即可登录。之后可在「安全」页修改密码。
 
 ### 后台功能
 
-| 页面           | 功能                                         |
-| -------------- | -------------------------------------------- |
-| **站点**       | 站点名称、图标、Meting API 端点、API Token   |
-| **歌单与专辑** | 添加、删除或启用网易云与 QQ 音乐的歌单和专辑 |
-| **本地音乐**   | 上传音频/封面/歌词,编辑曲目信息              |
-| **统计**       | Umami / Google Analytics 配置                |
-| **高级**       | GitHub 代理、预发布更新、自定义 CSS / JS     |
-| **安全**       | 修改管理员密码                               |
-| **关于**       | 版本信息、检查更新、同步上游代码             |
+| 页面           | 用途                                                                                   |
+| -------------- | -------------------------------------------------------------------------------------- |
+| **站点**       | 设置名称、图标和公开 Meting API 端点，并测试连通性。启用远程曲库时将 API Token 留空    |
+| **音乐源**     | 分别启用或关闭远程曲库与本地音乐，保留原有条目                                         |
+| **歌单与专辑** | 添加网易云或 QQ 音乐的公开歌单、专辑。网易云专辑使用数字 ID，QQ 专辑支持数字 ID 或 MID |
+| **本地音乐**   | 上传音频、封面和歌词，编辑曲目信息                                                     |
+| **统计**       | 配置 Umami 或 Google Analytics                                                         |
+| **高级**       | 设置 GitHub 代理、预发布更新、自定义 CSS 和 JavaScript                                 |
+| **安全**       | 修改管理员密码                                                                         |
+| **迁移**       | 导出明文配置 JSON，或导入并检查配置后保存                                              |
+| **关于**       | 查看版本、检查更新、同步上游代码                                                       |
 
-上传站点图标或本地音乐资源时,后台先创建不挂载到分支的暂存 Git Blob；只有点击保存后,加密的 `public/config.json`、全部暂存文件和配置中不再引用的旧资源才会通过同一个 Git Tree / Commit 原子写入目标分支。撤销或保存冲突不会提前覆盖、删除线上文件。提交成功后会触发部署平台自动重新构建；播放器公开配置在构建期写入前端 bundle,首屏不再请求管理 API,远程歌单仍按 `apiEndpoint` 与歌单 ID 实时请求 Meting API。
+上传的站点图标、音频、封面和歌词会先暂存。点击「保存」时，后台用一次 Git 提交写入加密配置和引用的文件，并清理已移除的资源。播放器的公开配置在部署构建时生成，远程歌单则在打开播放器后加载。
 
 ### 更新说明
 
-管理后台「关于」页的一键更新用于同步官方上游版本,适合未修改源码、仅通过后台维护配置和曲库的部署。
+如果仅通过后台维护配置和曲库，可在「关于」页检查更新并同步上游。GitHub Actions 会在临时分支运行测试、类型检查、Lint、格式检查和构建，再合入目标分支的最新提交。验证通过且无冲突时才会推回目标分支。可在后台查看进度或打开 Actions 日志。
 
-用户只需要点击一次“更新”。后台会触发 GitHub Actions,Actions 在 `meliora-update/*` 临时分支里同步上游代码,运行依赖安装、测试、类型检查、Lint、格式检查与构建;验证通过后再合并目标分支最新提交并执行关键验证,无冲突才自动合并并推送回目标分支。
-
-失败、冲突或推送被拒绝时目标分支保持不变,后台会显示运行状态、失败原因和 GitHub Actions 日志入口,不需要用户手动 merge。流程会保留 `public/config.json`、`public/admin.json`、`public/music/`、`.github/workflows/`、`.prettierignore`、`.env`、`.env.local`、`.dev.vars` 和构建产物等部署数据;`.env.example`、`.dev.vars.example` 等模板文件会随上游更新。
-
-新版更新协议把工作流视为部署仓库自己的固定启动器:普通代码、UI、后端和依赖升级不会改写 `.github/workflows/`,因此只使用 Actions 自动提供的 `GITHUB_TOKEN` 即可推送验证后的业务代码,不需要再给 Actions 单独配置高权限 PAT。工作流本身若需要升级,必须单独手动同步;这不会阻塞日常版本更新。
-
-> **不向下兼容:**旧版部署需要手动同步或重新部署一次才能进入新版更新协议。进入新版后,日常上游升级为后台一键完成。
-
-如果仓库启用了 branch protection 且禁止 `github-actions[bot]` push,自动合并会失败,需要允许 GitHub Actions 写入目标分支,或后续改用 PR auto-merge 模式。如果你已经修改过源码、样式、工作流或部署配置,请不要使用后台一键更新,应自行通过 Git 合并上游代码并处理冲突。
+更新会保留站点配置、管理员数据、本地音乐和部署仓库的工作流。已经修改过源码的部署请自行合并上游改动。旧版仓库首次切换到这套更新流程时需手动同步工作流，以后的业务代码更新使用 Actions 自带的 `GITHUB_TOKEN`。若目标分支启用了保护规则，需允许 Actions 写入才能完成自动更新。
 
 ---
+
+<a id="shortcuts" name="shortcuts"></a>
 
 ## ⌨️ 快捷键
 
@@ -160,13 +125,15 @@ pnpm dev:full     # 前端 + 后端模拟(5175 + 8788)
 | `L`           | 切换歌词面板     |
 | `Esc`         | 关闭抽屉 / 弹层  |
 
-输入框中自动让出快捷键。
+焦点在输入框、按钮等交互控件上时，播放快捷键会让出键盘操作。
 
 ---
 
+<a id="deployment" name="deployment"></a>
+
 ## 🌍 部署
 
-一键部署到以下平台(点击图标,Fork 后自动构建):
+选择部署平台后，按下文配置环境变量并构建站点。
 
 | 平台                 | 一键部署                                                                                                                                                                                                                         |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -176,108 +143,67 @@ pnpm dev:full     # 前端 + 后端模拟(5175 + 8788)
 
 ### 环境变量
 
-部署后在平台 Dashboard 的 Settings → Environment Variables 中配置环境变量:
+在部署平台设置以下变量。`GH_TOKEN` 用于后端读写仓库，`CONFIG_ENCRYPTION_KEY` 还须提供给构建环境。
 
-| 变量                    | 必填 | 说明                                                                                                                                                                                        |
-| ----------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GH_TOKEN`              | ✅   | 部署运行时使用的 GitHub Personal Access Token。Fine-grained token 需要 `Contents: Read and write` + `Actions: Write`; classic token 可使用 `repo` 权限。无需再复制到 GitHub Actions Secrets |
-| `GH_REPO`               | 条件 | 仓库标识,`owner/repo` 格式。Vercel 开启 System Environment Variables 后会从 `VERCEL_GIT_REPO_OWNER` / `VERCEL_GIT_REPO_SLUG` 自动推导,其他平台需填写                                        |
-| `CONFIG_ENCRYPTION_KEY` | ✅   | 配置加密密钥,32 位以上随机字符串。配置加密、Cookie 签名与构建期公开配置生成都依赖它,GH_TOKEN 可独立轮换而不影响已加密配置                                                                   |
-| `GH_BRANCH`             | ❌   | 目标分支。优先使用显式值,Vercel 可从 `VERCEL_GIT_COMMIT_REF` 自动推导,其余情况默认 `main`                                                                                                   |
-| `GITHUB_PROXY`          | ❌   | GitHub 代理,必须是公网 HTTPS URL。用于检查更新和 workflow 内拉取上游代码;触发 workflow 与查询 Actions 状态仍需部署环境可访问 `api.github.com`                                               |
-| `ADMIN_DISABLED`        | ❌   | 设为 `true`/`1`/`yes`/`on`(大小写不敏感)时禁用管理后台,`/admin` 显示“已禁用”,除状态探针外所有 `/api/*` 返回 403                                                                             |
-| `DEVELOPMENT`           | ❌   | 设为 `true`/`1`/`yes`/`on`(大小写不敏感)时进入开发模式:配置与密码不持久化、加密走明文降级                                                                                                   |
+| 变量                    | 用途                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `GH_TOKEN`              | 必填。GitHub fine-grained token 需要目标仓库的 Contents 和 Actions 读写权限。classic token 可使用 `repo` 权限          |
+| `CONFIG_ENCRYPTION_KEY` | 必填。至少 32 位的强随机密钥，用于配置加解密和会话签名。可独立轮换 `GH_TOKEN`                                          |
+| `GH_REPO`               | 目标仓库，格式为 `owner/repo`。Vercel 启用系统环境变量时可自动推导，其他平台需要填写                                   |
+| `GH_BRANCH`             | 目标分支。优先使用显式配置，其次是 Vercel 的 `VERCEL_GIT_COMMIT_REF`，最后回退到 `main`                                |
+| `GITHUB_PROXY`          | 可选的公网 HTTPS 代理，用于检查和同步上游更新。触发工作流、查询状态仍需能访问 `api.github.com`                         |
+| `ADMIN_DISABLED`        | 启用后关闭后台及业务 API，包括专辑曲序、歌单详情和平台原生歌词。播放器仍可使用已构建的配置、公开 Meting 歌单和本地曲目 |
+| `DEVELOPMENT`           | 本地开发开关。启用后，后端在内存中保存配置和密码。托管平台的生产环境会忽略这个开关                                     |
 
-> 生成 `CONFIG_ENCRYPTION_KEY`:`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+两个开关均接受 `true`、`1`、`yes` 或 `on`，忽略大小写。可用下面的命令生成加密密钥。
 
-> `CONFIG_ENCRYPTION_KEY` 需要同时提供给平台的构建环境和 Functions/运行时环境。构建期会用它解密 `public/config.json`,生成前端公开配置;如果仓库中已有密文配置但构建阶段缺少该变量,构建会失败以避免站点静默变成空配置。
+```powershell
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
 
-> GitHub Actions 验证固定读取 `.github/ci-public-config.json`,不会解密生产配置,因此不需要把 `CONFIG_ENCRYPTION_KEY` 复制到 GitHub Secrets。生产平台构建仍会严格要求真实密钥。
+首次部署后及时打开 `/admin` 设置**管理员密码**。密码采用 PBKDF2 哈希（60 万次迭代），管理员数据和站点配置分别使用 AES-GCM 加密保存在 `public/admin.json` 与 `public/config.json`。运行时从 `CONFIG_ENCRYPTION_KEY` 派生 Cookie 签名密钥。后台「迁移」导出的是明文 JSON，请妥善保管。
 
-> ### 🎉 零配置密码
->
-> 首次部署后访问 `/admin`,会自动进入 `/setup` 页面设置管理员密码——**无需在环境变量中预设任何密码**。
->
-> - **密码**:通过 `/setup` 页面设置,经 PBKDF2(600k 迭代)哈希后存储在仓库 `public/admin.json`,后续可在后台修改
-> - **Cookie 签名密钥**:从 `CONFIG_ENCRYPTION_KEY` 运行时派生(`HMAC-SHA256(密钥, "meliora-cookie-signing")`),**不落盘、不出现在任何文件/响应/日志中**
-> - **密钥强度校验**:初始化时若 `CONFIG_ENCRYPTION_KEY` 未设置或过弱(< 32 位 / 常见弱密钥),`/setup` 页面会显示警告并拒绝初始化,提示用户在部署平台配置后再试
-> - **先到先得**:部署后谁先访问 `/setup` 谁设置密码,设置后 `/setup` 自动关闭
-
-> ### 🔒 配置文件加密
->
-> 管理后台保存的所有配置(站点信息、API Token、歌单、Umami / GA ID 等)在写入 GitHub 仓库时**全文 AES-GCM 256 加密**,仓库中只存储 base64 密文。构建期会从中生成公开播放器配置,但 `apiToken` 不会进入前端 bundle。播放器仅支持无需鉴权的公开 Meting API,不依赖管理边缘函数代理音源。启用远程歌单且填写 API Token 时,保存与连通测试都会明确拒绝；已有配置仍可读取,请在后台清空 Token 并更换为公开接口,或禁用相关歌单。不要把私密 Token 拼进公开 API 端点。服务端连通测试也不能替代浏览器的跨域访问验证。
->
-> - **加密密钥**:从 `CONFIG_ENCRYPTION_KEY` 用 PBKDF2(100k 迭代)派生,密钥本身**不落盘、不出现在任何文件中**
-> - **密钥解耦**:`CONFIG_ENCRYPTION_KEY` 专用于加密与签名,`GH_TOKEN` 仅用于 GitHub API 读写,两者独立——`GH_TOKEN` 可随时轮换而不影响已加密的配置
-> - **加密范围**:`public/config.json`(站点配置)和 `public/admin.json`(密码哈希)均为密文存储
-> - **构建期公开配置**:构建脚本解密并清洗站点公开配置后写入前端 bundle;直接访问仓库文件或 `/admin.json` 只能看到密文
-> - **本地开发**:`DEVELOPMENT=true` 时不加密,明文存内存,方便调试
+构建脚本解密站点配置，只将播放器所需的**公开字段**写入前端。启用远程曲库时，请提供无需鉴权、支持浏览器跨域访问的公开 Meting 接口，让 API Token 留空。已有加密配置且构建时缺少正确密钥会导致构建失败。仓库 CI 使用独立的测试配置，部署密钥只需设置在部署平台。
 
 ### 各平台说明
 
-<details>
-<summary><strong>Vercel</strong></summary>
+三个平台均运行 `pnpm build`，静态输出目录为 `dist`。仓库提供了单页应用回退、安全响应头和 Service Worker 缓存配置。
 
-已包含 `vercel.json`,导入仓库后自动部署。
+| 平台             | 配置文件                                                                                   | API 入口                    |
+| ---------------- | ------------------------------------------------------------------------------------------ | --------------------------- |
+| Vercel           | [vercel.json](vercel.json)，预设 Vite 和 pnpm 安装命令                                     | `api/[...path].ts`          |
+| Netlify          | [netlify.toml](netlify.toml)，包含构建环境与 Functions 路由                                | `netlify/functions/api.ts`  |
+| Cloudflare Pages | [wrangler.toml](wrangler.toml)、[响应头](public/_headers) 和 [回退规则](public/_redirects) | `functions/api/[[path]].ts` |
 
-- 框架:Vite(自动识别)
-- 构建命令:`pnpm build`
-- 输出目录:`dist`
-- 安装命令:`pnpm install --frozen-lockfile`(配置文件已指定)
-- 安全头(CSP / X-Content-Type-Options / X-Frame-Options / Referrer-Policy / Permissions-Policy)、Service Worker 缓存策略、静态资源 immutable 缓存、SPA fallback 均已在 [vercel.json](vercel.json) 配置
-
-</details>
-
-<details>
-<summary><strong>Netlify</strong></summary>
-
-已包含 [netlify.toml](netlify.toml),接入仓库后自动识别。
-
-- 构建命令:`pnpm build`(配置文件已指定)
-- 发布目录:`dist`(配置文件已指定)
-- 运行环境:Node 22 + pnpm 11.5.3(配置文件已指定)
-- 安全头、Service Worker 缓存策略、静态资源 immutable 缓存、SPA fallback 均已配置
-
-</details>
-
-<details>
-<summary><strong>Cloudflare Pages</strong></summary>
-
-已包含 [wrangler.toml](wrangler.toml),可通过控制台导入或 `wrangler pages deploy dist` 部署。
-
-- 构建命令:`pnpm build`
-- 输出目录:`dist`
-- `wrangler.toml` 已设置 `pages_build_output_dir = "dist"`
-- 安全头、Service Worker 缓存策略、静态资源 immutable 缓存、SPA fallback 通过 [public/\_headers](public/_headers) 与 [public/\_redirects](public/_redirects) 配置,构建时会复制到 `dist`
-
-</details>
-
-所有平台配置统一:构建命令 `pnpm build`、输出目录 `dist`,并保持安全头与缓存策略一致。Node 版本遵循 `package.json` 的 `engines` 要求,Netlify 额外在 `netlify.toml` 中固定构建环境版本。
+Cloudflare Pages 可通过控制台导入仓库，也可在本地构建后使用 `pnpm exec wrangler pages deploy dist`。
 
 ---
+
+<a id="development" name="development"></a>
 
 ## 🛠️ 开发
 
 ```powershell
-pnpm dev          # 开发服务器(前端)
-pnpm dev:full     # 开发服务器(前端 + 后端模拟)
-pnpm test         # 单元测试
-pnpm type-check   # 类型检查
-pnpm lint         # ESLint
-pnpm format       # Prettier
-pnpm build        # 生产构建
+pnpm dev           # 仅启动 Vite
+pnpm dev:full      # 同时启动前端与本地 API
+pnpm test          # 单元与组件测试
+pnpm test:album    # 在浏览器中验证专辑切歌
+pnpm type-check    # TypeScript 类型检查
+pnpm lint          # ESLint 检查
+pnpm format:check  # Prettier 格式检查
+pnpm format        # 应用 Prettier 格式
+pnpm build         # 生产构建
 ```
 
-开发模式下可在设置中开启调试面板，查看播放通道、缓冲余量、切歌与混音状态，以及节拍、预加载队列、歌词、小窗、网络和内存采样。
+开发模式下可在「设置 → 更多」开启播放器调试面板，查看播放通道、缓冲余量、切歌与混音状态，以及节拍、预加载队列、歌词、小窗、网络和内存采样。
+
+<a id="local-config" name="local-config"></a>
 
 ### 本地配置同步
 
-`DEVELOPMENT=true` 时,管理后台的配置与密码仍由本地后端以内存模式处理,重启后会重置。为了让主页保持与生产一致的“构建期公开配置”读取方式,Vite 开发服务器会在后台保存配置成功后,把配置同步写入 `.meliora/config.local.json`,并重新生成 `src/generated/public-config.ts`。
+使用 `DEVELOPMENT=true` 时，重启本地后端会重置内存中的管理员密码和配置。通过 Vite 访问后台并保存时，Vite 会将站点配置保存到 `.meliora/config.local.json`，再从中提取公开字段，生成 `src/generated/public-config.ts`。因此，即使重启后端，本地播放器仍可读到上次保存的曲库。
 
-- `.meliora/` 已加入 `.gitignore`,仅用于本地调试。
-- 主页不会请求运行时配置接口,仍然只读取生成后的公开配置。
-- 重新执行 `pnpm generate:public-config:dev` 时,如果 `.meliora/config.local.json` 存在,会优先用它生成本地公开配置。
-- 要测试真实生产链路,请关闭 `DEVELOPMENT`,配置真实 `GH_TOKEN` / `GH_REPO` / `CONFIG_ENCRYPTION_KEY`,让后台写入仓库后再构建。
+`.meliora/` 已被 Git 忽略。要从本地副本重新生成前端配置，可运行 `pnpm generate:public-config:dev`。要验证生产写入流程，在 `.dev.vars` 中关闭开发模式，并按[部署说明](#deployment)配置真实仓库、分支、Token 和加密密钥。
 
 ### 项目结构
 
@@ -295,7 +221,7 @@ src/
 ├── config/          音乐与歌词运行时配置取用口
 ├── generated/       构建期生成的公开配置、版本与后台环境状态
 ├── views/           播放器与 404 页面
-├── workers/         Web Worker(主题色提取、封面背景渲染)
+├── workers/         流式音频解码、节拍预分析、Liora 推理、主题色提取与封面背景渲染
 ├── admin/           管理后台(独立子应用)
 │   ├── components/  后台 UI 组件
 │   ├── views/       后台页面(Setup / Login / Dashboard / About / 配置迁移)
@@ -323,7 +249,7 @@ netlify/             Netlify Function 入口
 
 ## 🤝 贡献
 
-欢迎一切形式的贡献。详情请看 [CONTRIBUTING.md](CONTRIBUTING.md);代码风格与设计规范请看 [agent.md](agent.md)。
+欢迎贡献代码、文档和反馈。请参阅[贡献指南](CONTRIBUTING.md)和[代码风格与设计规范](agent.md)。
 
 ---
 
@@ -331,12 +257,12 @@ netlify/             Netlify Function 入口
 
 ### 歌词效果与内容来源
 
-- [Apple Music-like Lyrics（AMLL）](https://github.com/amll-dev/applemusic-like-lyrics):感谢作者与贡献者公开歌词渲染和动画实现,为 Meliora 的歌词效果提供参考。
-- [AMLL TTML DB](https://github.com/amll-dev/amll-ttml-db):感谢社区的逐词歌词制作、校对与维护者,以及 AMLL API 和镜像服务的维护者,让播放器能够获取更丰富的逐字歌词。
-- [Meting](https://github.com/metowolf/Meting) 及兼容 API 的维护者:感谢远程歌单解析工具与接口服务,用于获取歌曲信息、播放地址、封面和普通歌词。
-- [网易云音乐](https://music.163.com/) 与 [QQ 音乐](https://y.qq.com/):感谢音乐与歌词资源。Meliora 当前支持通过 Meting 解析这两个平台的公开歌单,并按歌曲 ID 获取网易云 YRC、QQ QRC 及可用的翻译与罗马音。
-- [Robotxm / ESLyric-LyricsSource](https://github.com/Robotxm/ESLyric-LyricsSource):QQ QRC 解码实现改编自该项目,保留原作者署名、GPL-3.0 许可及其对 [LDDC](https://github.com/chenmozhijin/LDDC) 的上游致谢。
-- 感谢音乐创作者、歌词贡献者,以及提供本地或自托管音频、封面和歌词的用户。
+- 感谢 AMLL 作者与贡献者公开歌词渲染和动画实现，为 Meliora 的歌词面板提供参考。[Apple Music-like Lyrics](https://github.com/amll-dev/applemusic-like-lyrics)
+- 感谢逐词歌词的制作者、校对者，以及 AMLL API 和镜像服务的维护者。[AMLL TTML DB](https://github.com/amll-dev/amll-ttml-db)
+- 感谢 Meting 及兼容 API 的维护者提供歌单解析工具与接口，供播放器获取曲目信息、播放地址、封面和普通歌词。[Meting](https://github.com/metowolf/Meting)
+- 感谢网易云音乐与 QQ 音乐提供歌单、专辑资料与原生逐字歌词。[网易云音乐](https://music.163.com/) · [QQ 音乐](https://y.qq.com/)
+- QQ QRC 解码改编自 Robotxm 的 ESLyric-LyricsSource，保留原作者署名、GPL-3.0 许可及其对上游 LDDC 的致谢。[ESLyric-LyricsSource](https://github.com/Robotxm/ESLyric-LyricsSource) · [LDDC](https://github.com/chenmozhijin/LDDC)
+- 感谢音乐创作者、歌词贡献者，以及提供本地或自托管音频、封面和歌词的用户。
 
 ### 开发支持
 
@@ -344,7 +270,7 @@ netlify/             Netlify Function 入口
 
 特别感谢 [@L33Z22L11](https://github.com/L33Z22L11) 提供 GPT 6 Astra。
 
-本项目在开发过程中由多个 AI 模型参与协作,以下排名与贡献不分先后,包括但不限于:
+以下 AI 模型参与了项目开发，排名不分先后。
 
 - GLM 5.2
 - GLM 5.3 Flash
@@ -353,6 +279,8 @@ netlify/             Netlify Function 入口
 - GPT 5.5
 - GPT 5.6 Sol
 - GPT 6 Astra
+- GPT 6.2 Astra
+- GPT 6.3 Astra
 - Kimi K3
 
 ---
@@ -361,16 +289,15 @@ netlify/             Netlify Function 入口
 
 [GNU Affero General Public License v3.0 or later](LICENSE) © abloom25
 
-Beat This! 模型与转换自上游的处理逻辑遵循 MIT 许可,作者、固定版本和转换说明见
-[模型署名](public/models/beat-this/ATTRIBUTION.txt)与[完整许可](public/models/beat-this/LICENSE)。
+Liora 0.1 使用 Spleeter 的人声权重。详见[模型说明](public/models/liora/notices/liora-model.txt)、[原始许可](public/models/liora/notices/spleeter-LICENSE.txt)、[转换声明](public/models/liora/notices/spleeter-onnx-NOTICE.txt)、[转换许可](public/models/liora/notices/spleeter-onnx-LICENSE.txt)和[编译工具声明](public/models/liora/notices/zig-wasi.txt)。
 
-> AGPL-3.0 要求任何**修改后部署到公网**的衍生版本必须向用户提供完整源代码。如需闭源商业使用,请联系作者协商授权。
+> AGPL-3.0 要求任何**修改后部署到公网**的衍生版本必须向用户提供完整源代码。如需闭源商业使用，请联系作者协商授权。
 
 ---
 
 <div align="center">
 
-如果这个项目对你有帮助,欢迎点亮 ⭐ Star
+如果这个项目对你有帮助，欢迎点亮 ⭐ Star
 
 Made with ♥️ by [abloom25](https://github.com/abloom25)
 

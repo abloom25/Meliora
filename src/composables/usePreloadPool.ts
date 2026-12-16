@@ -484,7 +484,14 @@ export function usePreloadPool(options: PreloadPoolOptions) {
     if (!settings.value.preloadNextTrack || transitionInProgress() || navigator.onLine === false)
       return
     const pressure = options.resourcePressure?.value ?? 'normal'
-    if (pressure === 'buffering') {
+    const connection = (
+      navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }
+    ).connection
+    const limited =
+      connection?.saveData ||
+      connection?.effectiveType === 'slow-2g' ||
+      connection?.effectiveType === '2g'
+    if (pressure === 'buffering' || limited) {
       for (const slot of Object.values(preloadSlots)) {
         if (slot.channel === backend.active() || options.isChannelProtected?.(slot.channel))
           continue
@@ -508,6 +515,9 @@ export function usePreloadPool(options: PreloadPoolOptions) {
     }
     const canLoadPrevious =
       pressure === 'normal' &&
+      // Reuse the last audible channel on a return trip. Don't start a third
+      // media download while a source-separation job is also reading ahead.
+      !(settings.value.beatFlash && settings.value.beatAnalysisMode === 'liora') &&
       (!options.resourcePressure ||
         !nextTrack ||
         nextTrack.id === store.currentTrack?.id ||
@@ -582,6 +592,7 @@ export function usePreloadPool(options: PreloadPoolOptions) {
     }),
   ])
   watch(() => settings.value.preloadNextTrack, refreshTargets, { flush: 'sync' })
+  watch(() => [settings.value.beatAnalysisMode, settings.value.beatFlash], scheduleAdjacentPreload)
   if (options.resourcePressure) watch(options.resourcePressure, scheduleAdjacentPreload)
   const reconnect = (): void => {
     transientFailures.clear()

@@ -40,7 +40,7 @@ function coreImportRule(escapePrefix) {
 }
 export default tseslint.config(
   {
-    ignores: ['dist', 'coverage', '.wrangler', '.meliora', 'public/models/beat-this/runtime-*/**'],
+    ignores: ['dist', 'coverage', '.wrangler', '.meliora'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

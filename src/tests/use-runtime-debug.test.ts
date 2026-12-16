@@ -224,7 +224,7 @@ describe('runtime diagnostics lifecycle and sampling', () => {
     expect(JSON.stringify(snapshot)).not.toMatch(/password|example\.test|private|secret|token/)
     observer.emit([
       resource({
-        name: '/models/beat-this/small0-v1-00.bin',
+        name: '/models/liora/vocals-0.1.0.bin',
         transferSize: 1000,
         decodedBodySize: 900,
         responseStatus: 200,
@@ -232,7 +232,7 @@ describe('runtime diagnostics lifecycle and sampling', () => {
     ])
     vi.advanceTimersByTime(1000)
     expect(diagnostics.snapshot.value?.resources.at(-1)).toMatchObject({
-      label: 'Beat This Small 模型',
+      label: 'Liora 人声权重',
       transferBytes: 1000,
       decodedBytes: 900,
       responseStatus: 200,

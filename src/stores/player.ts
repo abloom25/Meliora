@@ -7,6 +7,7 @@ import { nextPlayMode } from '../core/audio/queue'
 import type { ActiveMix } from '../core/audio/smart-mix'
 import { normalizeTrackId } from '../core/library/track-id'
 import { sanitizeBeatFlashRate } from '../core/analysis/beat-envelope'
+import { DEFAULT_LIORA_STYLE, sanitizeLioraStyle } from '../core/analysis/liora'
 import {
   PLAYBACK_SESSION_KEY,
   canResumePlayback,
@@ -37,6 +38,7 @@ const defaultSettings: PlayerSettings = {
   dynamicBackground: true,
   beatFlash: true,
   beatAnalysisMode: 'basic',
+  lioraStyle: DEFAULT_LIORA_STYLE,
   backgroundBlur: 90,
   backgroundSaturation: 1.15,
   beatBrightness: 0.28,
@@ -80,6 +82,7 @@ export function migrateSettings(saved: SavedPlayerSettings): PlayerSettings {
     dynamicBackground: sanitizeBoolean(input.dynamicBackground, defaultSettings.dynamicBackground),
     beatFlash: sanitizeBoolean(input.beatFlash, defaultSettings.beatFlash),
     beatAnalysisMode: sanitizeBeatAnalysisMode(input.beatAnalysisMode),
+    lioraStyle: sanitizeLioraStyle(input.lioraStyle),
     backgroundBlur: sanitizeNumber(input.backgroundBlur, defaultSettings.backgroundBlur, 45, 130),
     backgroundSaturation: sanitizeNumber(
       input.backgroundSaturation,
@@ -155,7 +158,7 @@ function sanitizePlayMode(value: unknown): PlayMode {
 }
 
 function sanitizeBeatAnalysisMode(value: unknown): BeatAnalysisMode {
-  if (value === 'beat-this-small' || value === 'beat-this-standard') return value
+  if (value === 'liora') return value
   return 'basic'
 }
 

@@ -3,20 +3,20 @@ interface BackgroundRequest {
   width: number
   height: number
   padding: number
-  blur: number
-  saturation: number
-  scale: number
+  filters: readonly [string, string]
 }
 
 self.onmessage = (event: MessageEvent<BackgroundRequest>) => {
-  const { bitmap, width, height, padding, blur, saturation, scale } = event.data
+  const { bitmap, width, height, padding, filters } = event.data
   const layers: ImageBitmap[] = []
   try {
-    for (const bright of [false, true]) {
+    for (const filter of filters) {
       const canvas = new OffscreenCanvas(width, height)
-      const context = canvas.getContext('2d')
+      // These small canvases are exported exactly once. A software backing store
+      // avoids handing the window a cold, still-transparent GPU texture.
+      const context = canvas.getContext('2d', { willReadFrequently: true })
       if (!context || !('filter' in context)) throw new Error('Canvas filters unavailable')
-      context.filter = `blur(${Math.max(0, blur - (bright ? 8 : 0)) * scale}px) saturate(${saturation + (bright ? 0.3 : 0)}) brightness(${bright ? 1.8 : 1})`
+      context.filter = filter
       context.drawImage(bitmap, -padding, -padding)
       layers.push(canvas.transferToImageBitmap())
     }

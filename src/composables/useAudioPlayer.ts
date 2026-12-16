@@ -71,7 +71,7 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
   let sourceGain: (source: string) => number = () => 1
   let tabSync: ReturnType<typeof createPlaybackSync> | null = null
   const debugEnabled = computed(() => import.meta.env.DEV && options.debugEnabled?.value === true)
-  if (!['basic', 'beat-this-small', 'beat-this-standard'].includes(settings.value.beatAnalysisMode))
+  if (!['basic', 'liora'].includes(settings.value.beatAnalysisMode))
     settings.value.beatAnalysisMode = 'basic'
   const debugFor = (...tabs: DebugTab[]) =>
     computed(
@@ -257,7 +257,11 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     debugEnabled: debugFor('beat'),
     schedulerDebugEnabled: debugFor('beat', 'preload'),
     mode: computed(() => settings.value.beatAnalysisMode),
+    onModelUnavailable: () => {
+      if (settings.value.beatAnalysisMode === 'liora') settings.value.beatAnalysisMode = 'basic'
+    },
     beatFlashRate: computed(() => settings.value.beatFlashRate),
+    lioraStyle: computed(() => settings.value.lioraStyle),
     beatVisualDelay: computed(() => settings.value.beatVisualDelay),
     source: computed(() => currentTrack.value?.audioUrl ?? ''),
     durationSeconds: duration,

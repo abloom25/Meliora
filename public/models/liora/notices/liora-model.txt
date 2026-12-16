@@ -1,0 +1,22 @@
+Liora model preparation notice
+
+The optional voice separator uses only the Spleeter vocal network.
+Original weights copyright (c) 2019-present Deezer SA. See spleeter-LICENSE.txt.
+ONNX conversion and provenance are described in spleeter-onnx-NOTICE.txt
+and spleeter-onnx-LICENSE.txt.
+
+Upstream model
+https://huggingface.co/Best-Practice/spleeter-4stems-onnx/blob/486643021f18a4d057d282fff1d11b89a30e9887/vocals.fp16.onnx
+SHA-256 db47148ab1c52709ce694893f532c91abfe3edc4d46238939570e036a22878ca
+
+Liora modifications (2026-12-14)
+tools/prepare_models.py allows variable frame and bin counts in the ONNX
+shape annotations. The optional vocals.onnx build retains all original
+operators and parameters. For the native C build the tool creates vocals.liora
+by extracting the network parameters, precomputing normalization factors,
+splitting stride-two filters by output parity, quantizing eleven weight
+tensors to signed 8-bit values with floating point scales and packing them
+for the C evaluator. The last two filters are stored as floats. The native
+build does not include an ONNX runtime. No song data is included in either
+file.
+Native SHA-256 e9294ba0356dc739b2c1034fa4fedb3318027257da986ba25c93e619c4918013

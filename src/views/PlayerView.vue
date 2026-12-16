@@ -42,6 +42,7 @@
   import { useHaptic } from '../platform/web/useHaptic'
   import { useDeviceDetection } from '../platform/web/useDeviceDetection'
   import { usePlayerLayoutMotion } from '../platform/web/usePlayerLayoutMotion'
+  import { artworkFilters } from '../platform/web/artwork-background'
   import ArtworkBackground from '../components/ArtworkBackground.vue'
   import LyricsPanel from '../components/LyricsPanel.vue'
   import Dropdown from '../components/Dropdown.vue'
@@ -104,9 +105,9 @@
   const playerRoot = ref<HTMLElement | null>(null)
   const { currentTrack, currentTrackId, currentTime, duration, isPlaying, settings, tracks } =
     storeToRefs(store)
-  // --beat-level 高频写入的目标节点：封面层(其 ::after 亮层只改 opacity)与叠加层(::before 光晕),
+  // --beat-level 写入封面层和中性遮罩。关闭动态封面时，遮罩节点负责主题色光晕。
   // 节拍渲染适配器会在 RAF 中直接 setProperty 到这些节点，跳过根 :style 的样式重算。
-  // Canvas 只在封面/设置/尺寸变化时预绘制,每帧节拍只调整亮层透明度。
+  // 两种模糊度和饱和度只预绘制一次，逐帧按音乐强弱混合。
   const artworkBackgroundRef = ref<HTMLElement | null>(null)
   const backgroundOverlayRef = ref<HTMLElement | null>(null)
   // 队列小频谱 meter 由 TrackList 暴露,--spectrum-level-N 同样走 RAF 直写
@@ -495,6 +496,10 @@
     '--accent-rgb': accentRgb.value,
     '--background-blur': `${settings.value.backgroundBlur}px`,
     '--background-saturation': settings.value.backgroundSaturation.toFixed(2),
+    '--artwork-focus-filter': artworkFilters(
+      settings.value.backgroundBlur,
+      settings.value.backgroundSaturation,
+    )[1],
     '--beat-brightness': settings.value.beatBrightness.toFixed(2),
   }))
 
@@ -617,7 +622,7 @@
     class="app-shell"
     :class="{
       'background-disabled': !settings.dynamicBackground,
-      'beat-disabled': !settings.beatFlash,
+      'beat-disabled': !settings.beatFlash || settings.beatBrightness === 0,
       'chrome-hidden': chromeHidden && !lyricShareOpen,
       'drawer-open': listOpen || settingsOpen || debugOpen,
       'mobile-sheet': isMobileSheet,
@@ -627,7 +632,7 @@
       'minimal-artwork-visible': minimalArtworkVisible,
       'minimal-metadata-visible': minimalMetadataVisible,
       'minimal-metadata-beside': minimalMetadataPlacement === 'beside',
-      'beat-active': isPlaying,
+      'beat-active': isPlaying && settings.beatFlash && settings.beatBrightness > 0,
       'css-theme-transition': cssTransitionSupported,
     }"
     :style="beatStyle"

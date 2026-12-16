@@ -4,8 +4,9 @@ import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { useBeatAnalyser } from '../platform/web/useBeatAnalyser'
 import { createBeatVisualRenderer } from '../platform/web/beat-visuals'
 import { buildBeatTimeline } from '../platform/web/beat-preanalysis'
-import { useBeatThisModels, type BeatThisModelStatus } from '../platform/web/useBeatThisModels'
+import { useLioraModel, type LioraModelStatus } from '../platform/web/useLioraModel'
 import type { BeatAnalysisMode } from '../core/types'
+import type { LioraStyle } from '../core/analysis/liora'
 import type {
   BeatBuildStatus,
   BeatPreloadTarget,
@@ -16,14 +17,11 @@ vi.mock('../platform/web/beat-preanalysis', () => ({
   buildBeatTimeline: vi.fn(),
   persistKnownBeatCheckpoint: vi.fn(),
 }))
-vi.mock('../platform/web/useBeatThisModels', async () => {
+vi.mock('../platform/web/useLioraModel', async () => {
   const { ref } = await import('vue')
-  const status = ref({
-    small: { phase: 'ready', progress: 1, error: null },
-    standard: { phase: 'ready', progress: 1, error: null },
-  })
+  const status = ref({ phase: 'ready', progress: 1, error: null })
   return {
-    useBeatThisModels: () => ({
+    useLioraModel: () => ({
       initialize: async () => {},
       status,
     }),
@@ -43,16 +41,11 @@ interface BuildRequest {
 
 let buildRequests: BuildRequest[] = []
 let sourceId = 0
-const modelStates = useBeatThisModels().status as Ref<
-  Record<'small' | 'standard', BeatThisModelStatus>
->
+const modelStates = useLioraModel().status as Ref<LioraModelStatus>
 
 beforeEach(() => {
   buildRequests = []
-  modelStates.value = {
-    small: { phase: 'ready', progress: 1, error: null },
-    standard: { phase: 'ready', progress: 1, error: null },
-  }
+  modelStates.value = { phase: 'ready', progress: 1, error: null }
   vi.mocked(buildBeatTimeline)
     .mockReset()
     .mockImplementation(
@@ -430,6 +423,7 @@ describe('useBeatAnalyser completed timeline playback', () => {
       preloadEnabled?: Ref<boolean>
       debugEnabled?: Ref<boolean>
       mode?: Ref<BeatAnalysisMode>
+      lioraStyle?: Ref<LioraStyle>
       onBeat?: (level: number, sustain: number) => void
       visualIntervalMs?: Ref<number>
       observeVisualFrame?: (now: number) => void
@@ -465,6 +459,7 @@ describe('useBeatAnalyser completed timeline playback', () => {
         enabled,
         debugEnabled: options.debugEnabled,
         mode: options.mode,
+        lioraStyle: options.lioraStyle,
         onBeat: options.onBeat,
         visualIntervalMs: options.visualIntervalMs,
         observeVisualFrame: options.observeVisualFrame,
@@ -543,7 +538,7 @@ describe('useBeatAnalyser completed timeline playback', () => {
   })
 
   it('uses provisional coverage immediately without calling it verified model progress', async () => {
-    const h = await mountBeatHarness({ mode: ref('beat-this-small'), debugEnabled: ref(true) })
+    const h = await mountBeatHarness({ mode: ref('liora'), debugEnabled: ref(true) })
     h.activeAudio.currentTime = 1.1
     buildRequests[0]!.onPreview!({ ...timelineWithPulse(), builtUntilSeconds: 2 })
     runFrames(1, 110)
@@ -558,7 +553,7 @@ describe('useBeatAnalyser completed timeline playback', () => {
   })
 
   it('does not reflash a shifted model pulse or its long tail during handoff', async () => {
-    const h = await mountBeatHarness({ mode: ref('beat-this-small'), debugEnabled: ref(true) })
+    const h = await mountBeatHarness({ mode: ref('liora'), debugEnabled: ref(true) })
     const preview = timelineWithPulse()
     buildRequests[0]!.onPreview!(preview)
     h.activeAudio.currentTime = 1
@@ -596,7 +591,7 @@ describe('useBeatAnalyser completed timeline playback', () => {
   })
 
   it('does not treat a late first model sample as a new attack during an existing tail', async () => {
-    const h = await mountBeatHarness({ mode: ref('beat-this-small') })
+    const h = await mountBeatHarness({ mode: ref('liora') })
     const preview = timelineWithPulse()
     preview.levels.forEach((values) => {
       values[11] = 0.2
@@ -619,7 +614,7 @@ describe('useBeatAnalyser completed timeline playback', () => {
   })
 
   it('preserves provisional light on model failure but clears it on source/mode changes', async () => {
-    const mode = ref<BeatAnalysisMode>('beat-this-small')
+    const mode = ref<BeatAnalysisMode>('liora')
     const h = await mountBeatHarness({ mode, debugEnabled: ref(true) })
     h.activeAudio.currentTime = 1.1
     buildRequests[0]!.onPreview!(timelineWithPulse())
@@ -629,12 +624,14 @@ describe('useBeatAnalyser completed timeline playback', () => {
     runFrames(1, 110)
     expect(h.analyser.beatLevel.value).toBe(1)
     expect(h.analyser.debugSnapshot.value?.current.timing?.timelineSource).toBe('provisional')
-    mode.value = 'beat-this-standard'
+    mode.value = 'basic'
     expect(h.analyser.preanalysis.provisionalTimeline.value).toBeNull()
     expect(h.analyser.beatLevel.value).toBe(0)
+    mode.value = 'liora'
+    for (let i = 0; i < 8; i++) await Promise.resolve()
     await h.analyser.startBeatAnalysis()
     await nextTick()
-    buildRequests[1]!.onPreview!(timelineWithPulse())
+    buildRequests.at(-1)!.onPreview!(timelineWithPulse())
     runFrames(1)
     expect(h.analyser.beatLevel.value).toBe(1)
     h.source.value = `/preview-replaced-${++sourceId}.mp3`
@@ -643,7 +640,7 @@ describe('useBeatAnalyser completed timeline playback', () => {
   })
 
   it('does not fall back to an older preview inside an interval already adopted from the model', async () => {
-    const h = await mountBeatHarness({ mode: ref('beat-this-small'), debugEnabled: ref(true) })
+    const h = await mountBeatHarness({ mode: ref('liora'), debugEnabled: ref(true) })
     h.activeAudio.currentTime = 1.1
     buildRequests[0]!.onPreview!(timelineWithPulse())
     const model = timelineWithPulse()
@@ -665,7 +662,7 @@ describe('useBeatAnalyser completed timeline playback', () => {
   })
 
   it('allows the next fast subdivision through even when the previous model tail has no low valley', async () => {
-    const h = await mountBeatHarness({ mode: ref('beat-this-small') })
+    const h = await mountBeatHarness({ mode: ref('liora') })
     h.activeAudio.currentTime = 1
     buildRequests[0]!.onPreview!(timelineWithPulse())
     runFrames(1)
@@ -694,21 +691,15 @@ describe('useBeatAnalyser completed timeline playback', () => {
   })
 
   it('keeps finished preview coverage after an asset-read error and clears it when removed', async () => {
-    const h = await mountBeatHarness({ mode: ref('beat-this-small'), debugEnabled: ref(true) })
+    const h = await mountBeatHarness({ mode: ref('liora'), debugEnabled: ref(true) })
     h.activeAudio.currentTime = 1.1
     buildRequests[0]!.onPreview!(timelineWithPulse())
     runFrames(1, 110)
-    modelStates.value = {
-      ...modelStates.value,
-      small: { phase: 'error', progress: 0, error: '模型读取失败' },
-    }
+    modelStates.value = { phase: 'error', progress: 0, error: '模型读取失败' }
     runFrames(1, 110)
     expect(h.analyser.beatLevel.value).toBe(1)
     expect(h.analyser.debugSnapshot.value?.current.reason).toBe('ready')
-    modelStates.value = {
-      ...modelStates.value,
-      small: { phase: 'missing', progress: 0, error: null },
-    }
+    modelStates.value = { phase: 'missing', progress: 0, error: null }
     runFrames(1, 110)
     expect(h.analyser.preanalysis.provisionalTimeline.value).toBeNull()
     expect(h.analyser.beatLevel.value).toBe(0)
@@ -901,6 +892,65 @@ describe('useBeatAnalyser completed timeline playback', () => {
     activeAudio.currentTime = 2
     runFrames(1)
     expect(analyser.beatLevel.value).toBe(0)
+  })
+
+  it('samples the chosen Liora curve on the next frame without restarting the build, even for a partial result', async () => {
+    const lioraStyle = ref<LioraStyle>('brightness')
+    const h = await mountBeatHarness({ mode: ref('liora'), lioraStyle, debugEnabled: ref(true) })
+    const t = timelineWithPulse()
+    t.levels[0].fill(0.08)
+    t.levels[1].fill(0.42)
+    t.levels[2].fill(0.59)
+    t.levels[3].fill(0.93)
+    t.sustain.fill(0)
+    const partial = { ...t, builtUntilSeconds: 2 }
+    h.activeAudio.currentTime = 1.1
+    h.beatFlashRate.value = 4
+    buildRequests[0]!.onPartial!(partial)
+    runFrames(1, 110)
+    expect(h.analyser.beatLevel.value).toBeCloseTo(0.42)
+    lioraStyle.value = 'gentle'
+    runFrames(1)
+    expect(h.analyser.beatLevel.value).toBeCloseTo(0.08)
+    expect(buildRequests[0]!.signal.aborted).toBe(false)
+    await finishBuild(0, t)
+    for (const [style, expected] of [
+      ['pulse', 0.93],
+      ['brightness', 0.42],
+      ['gentle', 0.08],
+    ] as const) {
+      lioraStyle.value = style
+      runFrames(1, 110)
+      expect(h.analyser.beatLevel.value).toBeCloseTo(expected)
+      expect(h.analyser.debugSnapshot.value?.lioraStyle).toBe(style)
+      expect(h.analyser.debugSnapshot.value?.current.rawLevel).toBeCloseTo(expected)
+      expect(h.analyser.preanalysis.timeline.value).toBe(t)
+    }
+    h.beatFlashRate.value = 2
+    runFrames(1)
+    expect(h.analyser.beatLevel.value).toBeCloseTo(0.08)
+    expect(buildBeatTimeline).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not interpret a temporary basic preview as Liora output or let its frequency setting affect the model', async () => {
+    const lioraStyle = ref<LioraStyle>('pulse')
+    const h = await mountBeatHarness({ mode: ref('liora'), lioraStyle })
+    const t = timelineWithPulse()
+    t.levels[0].fill(0.05)
+    t.levels[1].fill(0.35)
+    t.levels[3].fill(0.9)
+    h.beatFlashRate.value = 0.5
+    h.activeAudio.currentTime = 1.1
+    buildRequests[0]!.onPreview!(t)
+    runFrames(1)
+    expect(h.analyser.beatLevel.value).toBeCloseTo(0.35)
+    lioraStyle.value = 'gentle'
+    runFrames(1)
+    expect(h.analyser.beatLevel.value).toBeCloseTo(0.35)
+    await finishBuild(0, t)
+    runFrames(1)
+    expect(h.analyser.beatLevel.value).toBeCloseTo(0.05)
+    expect(buildBeatTimeline).toHaveBeenCalledTimes(1)
   })
 
   it('reuses the completed timeline across pause, resume, seeks and density changes', async () => {

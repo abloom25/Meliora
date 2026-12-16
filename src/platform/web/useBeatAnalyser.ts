@@ -8,8 +8,9 @@ import {
   type BeatTimeline,
 } from '../../core/analysis/beat-timeline'
 import { createBeatVisualClock } from '../../core/analysis/beat-visual-clock'
+import { DEFAULT_LIORA_STYLE, type LioraStyle } from '../../core/analysis/liora'
 import { useBeatPreanalysis } from './useBeatPreanalysis'
-import { useBeatThisModels } from './useBeatThisModels'
+import { useLioraModel } from './useLioraModel'
 import type { BeatAnalysisMode, Track } from '../../core/types'
 import type { BeatPlaybackState } from '../../core/analysis/beat-scheduling'
 import type { PlaybackResourcePressure } from '../../core/playback/resource-budget'
@@ -62,6 +63,7 @@ export interface BeatAnalyserOptions {
   debugEnabled?: Ref<boolean>
   schedulerDebugEnabled?: Readonly<Ref<boolean>>
   mode?: Ref<BeatAnalysisMode>
+  onModelUnavailable?: () => void
   source?: Ref<string>
   durationSeconds?: Ref<number>
   adjacent?: Ref<readonly BeatPreloadTarget[]>
@@ -71,7 +73,9 @@ export interface BeatAnalyserOptions {
   players: readonly HTMLAudioElement[]
   getActiveAudio: () => HTMLAudioElement
   isPlaying: Ref<boolean>
-  /** 可选:闪烁密度设置(每拍最多闪几次),非法值按 1 处理 */
+  /** 仅在渲染时选取曲线，切换风格不会重建时间轴或重启模型。 */
+  lioraStyle?: Readonly<Ref<LioraStyle>>
+  /** 基础模式的闪烁密度设置(每拍最多闪几次),非法值按 1 处理 */
   beatFlashRate?: Ref<number>
   /** 可选:闪光延迟微调(ms),叠加在自动输出延迟补偿之上,可为负 */
   beatVisualDelay?: Ref<number>
@@ -97,17 +101,19 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
   const spectrumLevels = ref([0.1, 0.1, 0.1, 0.1, 0.1])
   const reducedMotion = ref(false)
   const visualEnabled = computed(() => options.enabled?.value !== false && !reducedMotion.value)
-  const models = useBeatThisModels()
-  void models.initialize()
-  const selectedModel = computed(() =>
-    options.mode?.value === 'beat-this-small'
-      ? 'small'
-      : options.mode?.value === 'beat-this-standard'
-        ? 'standard'
-        : null,
+  const model = useLioraModel()
+  void model.initialize()
+  const selectedModel = computed(() => options.mode?.value === 'liora')
+  const lioraStyle = computed(() =>
+    selectedModel.value ? (options.lioraStyle?.value ?? DEFAULT_LIORA_STYLE) : undefined,
   )
-  const selectedState = computed(() =>
-    selectedModel.value ? models.status.value[selectedModel.value] : null,
+  const selectedState = computed(() => (selectedModel.value ? model.status.value : null))
+  watch(
+    () => selectedState.value?.phase,
+    (phase) => {
+      if (phase === 'missing' || phase === 'error') options.onModelUnavailable?.()
+    },
+    { immediate: true },
   )
   const unavailableReason = computed(
     () =>
@@ -248,6 +254,14 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
     return { timeline: null, source: 'none' }
   }
 
+  function displayCurve(source: typeof timelineSource): number | LioraStyle {
+    if (source === 'model') return lioraStyle.value ?? DEFAULT_LIORA_STYLE
+    // The short preview contains only basic envelopes. Keep it neutral while
+    // waiting for actual model output, independent of both saved preferences.
+    if (source === 'provisional') return 1
+    return options.beatFlashRate?.value ?? 1
+  }
+
   function clearDebug(): void {
     debugSnapshot.value = null
     debugHistory = []
@@ -286,6 +300,7 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
     if (
       !append &&
       previous?.reason === reason &&
+      debugSnapshot.value?.lioraStyle === lioraStyle.value &&
       previous.playing === state.playing &&
       previous.seeking === state.seeking &&
       previous.level === outputLevel &&
@@ -295,7 +310,7 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
       return
     const active = availableTimeline(time)
     const raw = active.timeline
-      ? sampleBeatTimeline(active.timeline, time, options.beatFlashRate?.value ?? 1)
+      ? sampleBeatTimeline(active.timeline, time, displayCurve(active.source))
       : { level: 0, sustain: 0 }
     const current: BeatDebugSample = {
       sampledAtMs: now,
@@ -331,6 +346,7 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
     debugSnapshot.value = {
       source: options.source?.value ?? audio.currentSrc ?? audio.src,
       mode: options.mode?.value ?? 'basic',
+      lioraStyle: lioraStyle.value,
       current,
       history: debugHistory,
     }
@@ -527,12 +543,7 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
       activeAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
       audioContext?.state === 'running'
     ) {
-      const levels = sampleBeatTimeline(
-        timeline,
-        time,
-        options.beatFlashRate?.value ?? 1,
-        timelineSample,
-      )
+      const levels = sampleBeatTimeline(timeline, time, displayCurve(active.source), timelineSample)
       if (firstAvailableMs === null && firstStartedAt !== null)
         firstAvailableMs = Math.max(0, now - firstStartedAt)
       if (active.source === 'provisional') {
@@ -843,6 +854,7 @@ export function useBeatAnalyser(options: BeatAnalyserOptions) {
       unavailableReason.value,
       options.beatVisualDelay?.value,
       options.beatFlashRate?.value,
+      lioraStyle.value,
     ],
     () => captureDebug(true),
     { flush: 'sync' },

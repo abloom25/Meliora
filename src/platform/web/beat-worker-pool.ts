@@ -1,6 +1,4 @@
-import type { BeatThisModelId } from '../../core/analysis/beat-this-models'
-
-const IDLE_TIMEOUT_MS = 60_000
+const IDLE_TIMEOUT_MS = 45_000
 
 interface Entry {
   worker?: Worker
@@ -18,78 +16,37 @@ export interface BeatWorkerLease {
   release(keep: boolean): void
 }
 
-// Only two model IDs exist. A busy entry is never evicted to make another
-// worker: simultaneous requests for that model wait for its exclusive lease.
-const entries = new Map<BeatThisModelId, Entry>()
+// A single WASM instance is shared serially, including between neighbour builds.
+let session: Entry | undefined
 const waiters = new Set<() => void>()
 
 function changed(): void {
   for (const listener of [...waiters]) listener()
 }
 
-function closeIdleWorker(entry: Entry, done: () => void): void {
-  const worker = entry.worker!
-  // Release GPU allocations before terminating an idle worker. Broken workers
-  // still have a bounded lifetime if their disposal acknowledgment never comes.
-  let finished = false
-  const finish = (): void => {
-    if (finished) return
-    finished = true
-    window.clearTimeout(entry.timer)
-    worker.onmessage = null
-    worker.terminate()
-    done()
-  }
-  entry.timer = window.setTimeout(finish, 1_000)
-  worker.onmessage = (event: MessageEvent<{ type: string }>): void => {
-    if (event.data.type !== 'disposed') return
-    finish()
-  }
-  try {
-    worker.postMessage({ type: 'dispose' })
-  } catch {
-    finish()
-  }
-}
-
-function discard(id: BeatThisModelId, entry: Entry, graceful: boolean): void {
-  if (entries.get(id) !== entry) return
+function discard(entry: Entry): void {
+  if (session !== entry) return
+  session = undefined
   window.clearTimeout(entry.timer)
-  // A closing worker still owns one slot until disposal or its hard deadline.
-  entry.busy = true
   entry.controller.abort()
-  const finish = (): void => {
-    if (entries.get(id) === entry) entries.delete(id)
-    changed()
-  }
-  if (entry.worker) {
-    if (graceful) {
-      closeIdleWorker(entry, finish)
-      return
-    }
-    entry.worker.terminate()
-  }
-  finish()
+  entry.worker?.terminate()
+  changed()
 }
 
-/** Model removal invalidates both idle sessions and builds reading those assets. */
-export function invalidateBeatModelSessions(id?: BeatThisModelId): void {
-  for (const [key, entry] of [...entries]) if (!id || key === id) discard(key, entry, false)
+export function invalidateBeatModelSessions(): void {
+  if (session) discard(session)
 }
 
 if (import.meta.hot) import.meta.hot.dispose(() => invalidateBeatModelSessions())
 
-export async function acquireBeatModelSession(
-  id: BeatThisModelId,
-  signal: AbortSignal,
-): Promise<BeatWorkerLease> {
+export async function acquireBeatModelSession(signal: AbortSignal): Promise<BeatWorkerLease> {
   for (;;) {
     signal.throwIfAborted()
-    let entry = entries.get(id)
+    let entry = session
     if (!entry?.busy) {
       if (!entry) {
         entry = { ready: false, busy: false, controller: new AbortController() }
-        entries.set(id, entry)
+        session = entry
       }
       window.clearTimeout(entry.timer)
       entry.busy = true
@@ -110,15 +67,15 @@ export async function acquireBeatModelSession(
         release(keep): void {
           if (released) return
           released = true
-          if (entries.get(id) !== owned || owned.controller.signal.aborted) return
+          if (session !== owned || owned.controller.signal.aborted) return
           if (!keep || !owned.worker) {
-            discard(id, owned, false)
+            discard(owned)
             return
           }
           owned.ready = true
           owned.busy = false
-          owned.worker.onerror = owned.worker.onmessageerror = (): void => discard(id, owned, false)
-          owned.timer = window.setTimeout(() => discard(id, owned, true), IDLE_TIMEOUT_MS)
+          owned.worker.onerror = owned.worker.onmessageerror = (): void => discard(owned)
+          owned.timer = window.setTimeout(() => discard(owned), IDLE_TIMEOUT_MS)
           changed()
         },
       }

@@ -1,26 +1,25 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import type { Track } from '../core/types'
-import type { BeatThisModelId } from '../core/analysis/beat-this-models'
 import type { LyricsCacheStats } from '../core/platform/lyrics-cache'
 import { groupBeatCacheEntries } from '../core/analysis/beat-result-cache'
 import { listeningTrackKey } from '../core/playback/listening-stats'
 import { beatResultCache } from '../platform/web/beat-result-cache'
 import { webLyricsCacheStore } from '../platform/web/lyrics-cache'
 import { listeningStatsSummary } from '../platform/web/listening-history'
-import { useBeatThisModels } from '../platform/web/useBeatThisModels'
+import { useLioraModel } from '../platform/web/useLioraModel'
 import { usePlayerStore } from '../stores/player'
 import { resetWordLyricsCache } from '../services/lyrics-db'
 import { resetNativeLyricsCache } from '../services/native-lyrics'
 import { resetTrackLyricsCache } from '../services/lyrics'
 
 export function useCacheManagement(currentTrack: Ref<Track | null | undefined>) {
-  const models = useBeatThisModels()
+  const model = useLioraModel()
   const player = usePlayerStore()
   const loading = ref(true)
   const busy = ref('')
   const error = ref('')
   const lyrics = ref<LyricsCacheStats>({ entries: 0, bytes: 0, storageAvailable: true })
-  const modelBytes = ref({ small: 0, standard: 0, runtime: 0 })
+  const modelBytes = ref(0)
   let disposed = false
   let refreshVersion = 0
   const tracks = computed(() =>
@@ -45,7 +44,7 @@ export function useCacheManagement(currentTrack: Ref<Track | null | undefined>) 
     const version = ++refreshVersion
     const results = await Promise.allSettled([
       Promise.resolve().then(() => beatResultCache.store.refresh()),
-      Promise.resolve().then(() => models.savedBytes()),
+      Promise.resolve().then(() => model.savedBytes()),
       Promise.resolve().then(() => webLyricsCacheStore.stats!()),
     ])
     if (disposed || version !== refreshVersion) return
@@ -77,17 +76,16 @@ export function useCacheManagement(currentTrack: Ref<Track | null | undefined>) 
       resetTrackLyricsCache()
       await webLyricsCacheStore.clear!()
     })
-  const removeModel = (id: BeatThisModelId): Promise<void> =>
-    perform(id, async () => {
-      if (player.settings.beatAnalysisMode === `beat-this-${id}`)
-        player.settings.beatAnalysisMode = 'basic'
-      await models.remove(id)
-      if (models.status.value[id].phase === 'error')
-        throw new Error(models.status.value[id].error ?? '模型缓存未能删除，请重试')
+  const removeModel = (): Promise<void> =>
+    perform('liora', async () => {
+      if (player.settings.beatAnalysisMode === 'liora') player.settings.beatAnalysisMode = 'basic'
+      await model.remove()
+      if (model.status.value.phase === 'error')
+        throw new Error(model.status.value.error ?? '模型缓存未能删除，请重试')
     })
   onMounted(() => {
     void Promise.resolve()
-      .then(() => models.initialize())
+      .then(() => model.initialize())
       .catch(() => {
         if (!disposed) error.value = '模型缓存暂时无法读取，请稍后重试'
       })
@@ -95,7 +93,7 @@ export function useCacheManagement(currentTrack: Ref<Track | null | undefined>) 
   })
   // Refresh on completed/cancelled downloads, not for every progress notification.
   watch(
-    [() => models.status.value.small.phase, () => models.status.value.standard.phase],
+    () => model.status.value.phase,
     () => void refresh(),
   )
   onBeforeUnmount(() => {
@@ -108,7 +106,7 @@ export function useCacheManagement(currentTrack: Ref<Track | null | undefined>) 
     lyrics,
     modelBytes,
     tracks,
-    models: models.status,
+    model: model.status,
     beat: beatResultCache.status,
     refresh,
     clearLyrics,

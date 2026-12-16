@@ -1,4 +1,5 @@
 import type { BeatAnalysisMode } from '../types'
+import type { LioraStyle } from './liora'
 import type { BeatBuildStatus, BeatTimeRange } from './beat-timeline'
 import type { BeatPlaybackState } from './beat-scheduling'
 import type { BeatVisualClockSource } from './beat-visual-clock'
@@ -53,6 +54,7 @@ export interface BeatDebugSample {
 export interface BeatDebugSnapshot {
   source: string
   mode: BeatAnalysisMode
+  lioraStyle?: LioraStyle
   current: BeatDebugSample
   /** Monotonic wall-clock samples; cleared on source/model changes and seek. */
   history: readonly BeatDebugSample[]

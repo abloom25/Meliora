@@ -10,9 +10,7 @@ import {
 import {
   beatRangesDuration,
   normalizeBeatRanges,
-  createBeatTimelineBuffer,
   mergeBeatTimelineRange,
-  snapshotBeatTimeline,
   type BeatBuildStatus,
   type BeatPreloadStatus,
   type BeatPreloadTarget,
@@ -25,7 +23,9 @@ import type { PlaybackResourcePressure } from '../../core/playback/resource-budg
 import { listeningTrackKey } from '../../core/playback/listening-stats'
 import { sharedAudioCache } from './beat-audio-cache'
 import { isFrequentListeningTrack } from './listening-history'
-import { BEAT_THIS_MODELS, type BeatThisModelId } from '../../core/analysis/beat-this-models'
+import { LIORA_VERSION } from '../../core/analysis/liora'
+import { BEAT_RESULT_VERSION } from '../../core/analysis/beat-result-cache'
+import { invalidateBeatModelSessions } from './beat-worker-pool'
 import { LruCache } from '../../core/util/lru-cache'
 import type { MixAnalysis, MixSilence } from '../../core/audio/smart-mix'
 import {
@@ -40,12 +40,11 @@ import {
   type BeatSchedulerDebug,
 } from '../../core/analysis/beat-debug'
 
-const TIMELINE_VERSION = 'rolling-v4'
 const cachedTimelines = new LruCache<string, BeatTimeline>(3)
-// Checkpoints live exactly as long as their small cached timeline; evicted songs
-// cannot retain model/PCM allocations or an unbounded history of seam fragments.
+// Checkpoints live exactly as long as their cached timeline. Never retain per-song PCM here.
 const checkpoints = new WeakMap<BeatTimeline, BeatAnalysisCheckpoint>()
-const INTRO_SECONDS = 20
+const BASIC_INTRO_SECONDS = 20
+const LIORA_INTRO_SECONDS = 16
 
 export interface BeatPreanalysisOptions {
   smartMixEnabled?: Ref<boolean>
@@ -71,7 +70,7 @@ interface AnalysisJob {
   key: string
   source: string
   durationSeconds?: number
-  modelId?: BeatThisModelId
+  modelId?: 'liora'
   controller: AbortController
   status: BeatBuildStatus
   timeline: BeatTimeline | null
@@ -233,10 +232,12 @@ export function useBeatPreanalysis(
           reason = refilling ? '当前歌曲低于水位，优先续建' : '当前缓冲充足，暂不继续分析'
           if (refilling) priority = order++
         } else if (options.preloadEnabled?.value === false) reason = '邻曲预分析已关闭'
+        else if (target.direction === 'previous' && modelId())
+          reason = 'Liora 只预分析下一首，保留上一首已有结果'
         else if (!Number.isFinite(target.durationSeconds) || target.durationSeconds! <= 0)
           reason = '等待歌曲时长'
         else if (backgroundFailures.has(key)) reason = backgroundFailures.get(key)!
-        else if (available + 0.01 >= Math.min(INTRO_SECONDS, target.durationSeconds!))
+        else if (available + 0.01 >= Math.min(introSeconds(), target.durationSeconds!))
           reason = '开头缓冲已准备完成'
         else {
           priority = order++
@@ -256,7 +257,7 @@ export function useBeatPreanalysis(
           phase: backgroundFailures.has(key) && !active ? 'error' : status.phase,
           progress: status.progress,
           continuousCoverageSeconds: available,
-          targetBufferSeconds: target.direction === 'current' ? limits.high : INTRO_SECONDS,
+          targetBufferSeconds: target.direction === 'current' ? limits.high : introSeconds(),
           cached: !!saved,
           resumable: !!checkpoint,
           completedWindows: checkpoint?.completedWindows.length ?? 0,
@@ -298,17 +299,13 @@ export function useBeatPreanalysis(
     }
   }
 
-  function modelId(): BeatThisModelId | undefined {
-    return options.mode?.value === 'beat-this-small'
-      ? 'small'
-      : options.mode?.value === 'beat-this-standard'
-        ? 'standard'
-        : undefined
+  function modelId(): 'liora' | undefined {
+    return options.mode?.value === 'liora' ? 'liora' : undefined
   }
 
   function cacheKey(source: string): string {
     const id = modelId()
-    return `${TIMELINE_VERSION}:${id ? BEAT_THIS_MODELS[id].version : 'basic'}:${source}`
+    return `${BEAT_RESULT_VERSION}:${id ? LIORA_VERSION : 'basic'}:${source}`
   }
 
   function canAnalyse(): boolean {
@@ -320,10 +317,17 @@ export function useBeatPreanalysis(
     )
   }
 
+  function introSeconds(): number {
+    return modelId() ? LIORA_INTRO_SECONDS : BASIC_INTRO_SECONDS
+  }
+
   function targets(): readonly BeatPreloadTarget[] {
     if (!canAnalyse() || options.preloadEnabled?.value === false) return []
     return (options.adjacent?.value ?? []).filter(
-      (target) => target.source && target.source !== options.source.value,
+      (target) =>
+        target.source &&
+        target.source !== options.source.value &&
+        (!modelId() || target.direction === 'next'),
     )
   }
 
@@ -366,10 +370,14 @@ export function useBeatPreanalysis(
     const estimate = result ? (checkpoints.get(result)?.estimatedWorkMs ?? 0) / 1000 : 0
     // Start early enough for another window and its setup. Hysteresis prevents
     // each timeupdate from starting a tiny new job when the buffer is sufficient.
-    const low = Math.min(60, Math.max(20, estimate * 1.5 + 5)) * state.playbackRate
+    // Liora reads another ten seconds of decoder input beyond the requested
+    // output. Avoid predicting two tracks and an entire minute at startup.
+    const liora = !!modelId()
+    const rate = Math.max(0.75, state.playbackRate)
+    const low = Math.min(60, Math.max(liora ? 16 : 20, estimate * 1.5 + 5)) * rate
     return {
       low: Math.min(90, low),
-      high: Math.min(120, Math.max(60 * state.playbackRate, low + 20 * state.playbackRate)),
+      high: Math.min(120, Math.max((liora ? 36 : 60) * rate, low + 20 * rate)),
     }
   }
 
@@ -481,6 +489,7 @@ export function useBeatPreanalysis(
     publish(candidate)
     const signal = candidate.controller.signal
     const readMixSilence = options.smartMixEnabled?.value === true
+    let streamed = false
     void Promise.resolve()
       .then(() => {
         signal.throwIfAborted()
@@ -508,7 +517,7 @@ export function useBeatPreanalysis(
             getPrioritySeconds: () => jobPlayback(candidate).timeSeconds,
             getPlaybackState: () => jobPlayback(candidate),
             getBufferSeconds: () =>
-              isForeground(candidate) ? watermarks(candidate.timeline).high : INTRO_SECONDS,
+              isForeground(candidate) ? watermarks(candidate.timeline).high : introSeconds(),
             maxWindows: isForeground(candidate) ? 3 : 1,
             subscribePriority: (listener) => {
               if (!isLive(candidate)) return () => undefined
@@ -523,17 +532,27 @@ export function useBeatPreanalysis(
             ...(candidate.modelId ? { modelId: candidate.modelId } : {}),
             onMetrics: (metrics) => {
               if (!isLive(candidate)) return
+              streamed = (metrics.processedSeconds ?? 0) > 0
               buildMetrics.set(candidate.key, { ...metrics })
               captureDebug(true)
             },
             onPreview: (preview) => {
               if (!isLive(candidate) || !candidate.modelId) return
               const previous = candidate.provisionalTimeline
-              const merged = previous
-                ? snapshotBeatTimeline(previous)
-                : createBeatTimelineBuffer(preview.durationSeconds, preview.stepSeconds)
-              mergeBeatTimelineRange(merged, preview)
-              candidate.provisionalTimeline = merged
+              if (
+                !previous ||
+                previous.levels === preview.levels ||
+                previous.durationSeconds !== preview.durationSeconds ||
+                previous.stepSeconds !== preview.stepSeconds
+              ) {
+                candidate.provisionalTimeline = preview
+              } else {
+                // No worker owns these display-only arrays. Reuse their storage
+                // across repeated seeks, replacing just the reactive wrapper.
+                const merged = { ...previous }
+                mergeBeatTimelineRange(merged, preview)
+                candidate.provisionalTimeline = merged
+              }
               // This display-only result must never enter remember(), watermarks,
               // checkpoints or the formal scheduling/debug completed ranges.
               publish(candidate)
@@ -562,7 +581,20 @@ export function useBeatPreanalysis(
       })
       .then((result) => {
         if (!isLive(candidate)) return
+        // The playback clock moved during inference. A completed streaming
+        // request already reached its requested high mark. Re-arm at low
+        // instead of chasing the playhead with ever smaller catch-up jobs.
+        if (streamed && !candidate.yielding && isForeground(candidate)) refilling = false
         candidate.timeline = result
+        const preview = candidate.provisionalTimeline
+        if (
+          preview &&
+          rangesOf(preview).every(
+            (range) =>
+              coverage(result, range.startSeconds) + 1e-8 >= range.endSeconds - range.startSeconds,
+          )
+        )
+          candidate.provisionalTimeline = null
         if (readMixSilence) checkedMixTimelines.add(result)
         remember(candidate, result)
         candidate.status = cachedStatus(result)
@@ -700,7 +732,7 @@ export function useBeatPreanalysis(
           return false
         const saved = cache.get(key) ?? null
         return (
-          coverage(saved, 0) + 0.01 < Math.min(INTRO_SECONDS, target.durationSeconds!) ||
+          coverage(saved, 0) + 0.01 < Math.min(introSeconds(), target.durationSeconds!) ||
           needsCachedMixSilence(saved, target.source)
         )
       })
@@ -770,6 +802,11 @@ export function useBeatPreanalysis(
         options.preservePreviewOnUnavailable?.value === true &&
         next[2] === previous?.[2]
       cancelJob(retainCurrent)
+      if (
+        previous?.[2] === 'liora' &&
+        (next[2] !== 'liora' || next[0] === false || next[3] === false)
+      )
+        invalidateBeatModelSessions()
       backgroundFailures.clear()
       if (!retainCurrent) clearCurrent()
       reconcile()
@@ -797,6 +834,7 @@ export function useBeatPreanalysis(
   onBeforeUnmount(() => {
     disposed = true
     debugSnapshot.value = null
+    if (modelId()) invalidateBeatModelSessions()
     reset()
     backgroundFailures.clear()
   })

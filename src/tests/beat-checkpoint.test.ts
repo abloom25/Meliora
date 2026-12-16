@@ -7,10 +7,9 @@ import {
   type BeatCheckpointSignature,
 } from '../core/analysis/beat-checkpoint'
 import { createBeatTimelineBuffer } from '../core/analysis/beat-timeline'
-import { beatThisWindows } from '../core/analysis/beat-this-prediction'
 
 const signature: BeatCheckpointSignature = {
-  modelId: 'small',
+  modelId: 'liora',
   sampleRate: 22050,
   sampleCount: 22050 * 80,
   channels: 2,
@@ -27,7 +26,7 @@ describe('bounded beat checkpoints', () => {
     expect(timeline.levels[0][1]).toBeCloseTo(0.7)
     expect(beatCheckpointBuffers(checkpoint)).toHaveLength(5)
     for (const changed of [
-      { modelId: 'standard' as const },
+      { modelId: 'basic' as const },
       { sampleCount: signature.sampleCount + 1 },
       { channels: 1 },
       { sampleRate: 48000 },
@@ -37,7 +36,7 @@ describe('bounded beat checkpoints', () => {
       )
   })
 
-  it('rejects corrupt completion indices, sample values and oversized seam checkpoints', () => {
+  it('rejects corrupt completion indices, sample values and invalid ranges', () => {
     const create = () =>
       createBeatCheckpoint(signature, createBeatTimelineBuffer(80), new Set([0]), 0)
     const duplicate = create()
@@ -49,26 +48,16 @@ describe('bounded beat checkpoints', () => {
     const invalid = create()
     invalid.timeline.levels[1][10] = Number.NaN
     expect(() => validateBeatCheckpoint(invalid, signature, 4)).toThrow('不匹配')
-    const large = create()
-    large.seams = [
-      {
-        windowIndex: 0,
-        side: 'right',
-        firstFrame: 1425,
-        levels: [
-          new Float32Array(100),
-          new Float32Array(100),
-          new Float32Array(100),
-          new Float32Array(100),
-        ],
-        sustain: new Float32Array(100),
-      },
-    ]
-    expect(() => validateBeatCheckpoint(large, signature, 4)).toThrow('接缝')
+    const outsideTime = create()
+    outsideTime.timeline.completedRanges = [{ startSeconds: 79, endSeconds: 81 }]
+    expect(() => validateBeatCheckpoint(outsideTime, signature, 4)).toThrow('不匹配')
   })
 
   it('builds only the requested range and selects missing neighbours to repair exact-boundary holes', () => {
-    const ranges = beatThisWindows(4001, 80).map((window) => window.range)
+    const ranges = [0, 24, 48, 72].map((startSeconds) => ({
+      startSeconds,
+      endSeconds: Math.min(80, startSeconds + 24),
+    }))
     const timeline = createBeatTimelineBuffer(80)
     expect(nextBufferedBeatWindow(ranges, new Set(), timeline, 0, 20, 3, 0.25)).toBe(0)
     timeline.completedRanges = [{ startSeconds: 24.25, endSeconds: 47.75 }]

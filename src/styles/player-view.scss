@@ -22,6 +22,14 @@
 // Canvas 就绪后撤掉 CSS 滤镜层;不支持 Canvas filter 或加载失败时保留原背景兜底。
 .artwork-background {
   transform: scale(1.18);
+  // 半透明封面下也保持中性底色，黑白封面不会透出页面的底色。
+  background-color: rgb(14 14 14);
+  // 弱音先有色彩，重音才明显收紧模糊。只混合两张已绘好的图，不逐帧改滤镜。
+  // 强度可调到 0.65，曲线在整个范围内递增并为最强拍保留余量。
+  --artwork-mix: calc(
+    var(--beat-level) * (0.65 + 0.35 * var(--beat-level)) * var(--beat-brightness) *
+      (2.35 - 1.5 * var(--beat-brightness))
+  );
 }
 .artwork-background::before,
 .artwork-background::after {
@@ -37,9 +45,9 @@
   opacity: 0.72;
 }
 .artwork-background::after {
-  filter: blur(calc(var(--background-blur) - 8px))
-    saturate(calc(var(--background-saturation) + 0.3)) brightness(1.8);
-  opacity: calc(var(--beat-level) * var(--beat-brightness));
+  // CSS 兜底也限制高光，保留接近 Canvas 的白点。
+  filter: var(--artwork-focus-filter) brightness(0.825) contrast(0.86);
+  opacity: var(--artwork-mix);
 }
 .artwork-background:has(.canvas-ready)::before,
 .artwork-background:has(.canvas-ready)::after {
@@ -73,36 +81,42 @@
 }
 .background-overlay {
   z-index: -1;
-  // 渐变色标不再引用 --beat-level：每帧插值两张渐变图像是纯 CPU 重绘。
-  // background 的 transition 只会在换歌时 --accent-rgb 硬切的场景触发(@property 路径下 --accent-rgb 不走过渡)。
-  background:
-    linear-gradient(
-      180deg,
-      rgba(12, 12, 14, 0.5),
-      rgba(12, 12, 14, 0.7) 42%,
-      rgba(10, 10, 12, 0.9)
-    ),
-    radial-gradient(circle at 20% 18%, rgba(var(--accent-rgb), 0.07), transparent 42%);
-  transition: background 0.46s ease;
+  --beat-amount: calc((var(--beat-level) + var(--beat-sustain) * 0.3) * var(--beat-brightness));
+  background: linear-gradient(
+    180deg,
+    rgba(12, 12, 12, 0.5),
+    rgba(12, 12, 12, 0.7) 42%,
+    rgba(10, 10, 10, 0.9)
+  );
 }
-// 叠加层上的节奏光晕:只有一团很淡的主题色,补一点色彩呼吸;主要的"变亮"由封面亮层承担。
-// --beat-level / --beat-sustain 由节拍渲染适配器每帧直写到 .background-overlay,伪元素继承后参与 calc;
-// opacity / transform 不挂 transition,避免每帧写入被过渡拦截;background 的过渡只在换歌换色时触发。
-.background-overlay::before {
+// 只减淡中性遮罩，让封面自身的颜色透出来。逐帧只改透明度，渐变无需重绘。
+@media (prefers-reduced-motion: no-preference) {
+  .beat-active:not(.background-disabled) .background-overlay {
+    opacity: calc(1 - var(--beat-amount) * 0.18);
+    will-change: opacity;
+  }
+}
+// 关掉动态封面后保留原来的主题色背景和光晕，光晕位于静态渐变上方。
+.background-disabled .background-overlay::before {
   content: '';
   position: absolute;
   inset: 0;
-  background: radial-gradient(
-    ellipse 58% 62% at 26% 30%,
-    rgba(var(--accent-rgb), 0.22),
-    transparent 100%
-  );
-  opacity: calc((var(--beat-level) + var(--beat-sustain) * 0.3) * var(--beat-brightness));
+  z-index: 1;
+  --glow-center: rgba(var(--accent-rgb), 0.4);
+  --glow-edge: rgba(var(--accent-rgb), 0.16);
+  @supports (color: hsl(from red h s l)) {
+    --glow-center: hsl(from var(--accent) h 76% 53% / 0.4);
+    --glow-edge: hsl(from var(--accent) h 68% 49% / 0.16);
+  }
+  background:
+    radial-gradient(ellipse 60% 65% at 24% 28%, var(--glow-center), transparent 100%),
+    radial-gradient(ellipse 46% 58% at 84% 76%, var(--glow-edge), transparent 100%);
+  opacity: var(--beat-amount);
   transform: scale(calc(1 + var(--beat-level) * 0.035));
   transform-origin: 26% 30%;
   transition: background 0.46s ease;
 }
-.beat-active .background-overlay::before {
+.beat-active.background-disabled .background-overlay::before {
   will-change: opacity, transform;
 }
 .background-overlay::after {
@@ -123,10 +137,6 @@
 }
 .background-disabled .background-overlay {
   background: linear-gradient(180deg, rgba(12, 12, 14, 0.58), rgba(10, 10, 12, 0.92));
-}
-// 关掉动态封面但保留节奏闪光:光晕层提到静态渐变(::after)之上,仍能跟着节奏呼吸
-.background-disabled .background-overlay::before {
-  z-index: 1;
 }
 // 节奏闪光单独关闭:封面亮层与光晕层都不渲染,合成层随之回收
 .beat-disabled .artwork-background {
@@ -324,8 +334,9 @@
   height: 100%;
   border-radius: var(--artwork-radius);
   object-fit: cover;
-  opacity: 0.58;
-  filter: blur(44px) saturate(165%) brightness(1.04);
+  // 这圈投影位于背景遮罩上方，浅色封面也要给歌名和高亮留出对比度。
+  opacity: 0.38;
+  filter: blur(44px) saturate(175%) brightness(0.84);
   transform: scale(1.1);
   transform-origin: center;
   pointer-events: none;
@@ -1313,8 +1324,8 @@
   }
 
   .artwork-frame .artwork-glow {
-    opacity: 0.32;
-    filter: blur(24px) saturate(145%);
+    opacity: 0.26;
+    filter: blur(24px) saturate(155%) brightness(0.84);
     transform: scale(1.04);
   }
 
@@ -1811,10 +1822,23 @@
   }
 }
 
+@media (prefers-contrast: more) {
+  .background-overlay {
+    background-color: rgba(0, 0, 0, 0.36);
+  }
+  .artwork-frame .artwork-glow {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .artwork-background {
     --artwork-bright-display: none;
     transition: none;
+  }
+  .artwork-background::after,
+  .background-overlay::before {
+    display: none;
   }
   .now-playing-layout,
   .artwork-column,

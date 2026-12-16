@@ -1,8 +1,9 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBeatTimelineBuffer, type BeatTimeline } from '../core/analysis/beat-timeline'
-import type { BeatResultStore } from '../core/analysis/beat-result-cache'
+import { validPersistentCheckpoint, type BeatResultStore } from '../core/analysis/beat-result-cache'
 import type { BeatPlaybackState } from '../core/analysis/beat-scheduling'
+import type { StreamResponse } from '../core/analysis/stream-analysis'
 import type { BeatPreanalysisResponse } from '../core/analysis/beat-preanalysis-protocol'
 import type { BeatAnalysisCheckpoint } from '../core/analysis/beat-checkpoint'
 import { readAlbumAudio } from '../platform/web/audio-source'
@@ -37,7 +38,7 @@ class MockWorker {
   postMessage = vi.fn()
   terminate = vi.fn()
 
-  reply(message: BeatPreanalysisResponse): void {
+  reply(message: BeatPreanalysisResponse | StreamResponse): void {
     this.onmessage?.({ data: message } as MessageEvent<BeatPreanalysisResponse>)
   }
 }
@@ -178,7 +179,7 @@ describe('browser beat preanalysis', () => {
   it('validates full encoded bytes then returns cached coverage without decoding, reading assets or acquiring a lease', async () => {
     const { cache, checkpoint, store } = persistentFixture()
     cache.clear()
-    checkpoint.signature.modelId = 'small'
+    checkpoint.signature.modelId = 'liora'
     checkpoint.timeline.completedRanges = [{ startSeconds: 0, endSeconds: 1 }]
     const readModel = vi.fn().mockRejectedValue(new Error('model unavailable'))
     const acquire = vi.spyOn(workerPool, 'acquireBeatModelSession')
@@ -189,7 +190,7 @@ describe('browser beat preanalysis', () => {
       audioCache: cache,
       resultCache: store,
       persistent: { trackKey: 'cold-cache', eligible: () => true },
-      modelId: 'small',
+      modelId: 'liora',
       reuseModelSession: true,
       readModel,
       onPartial,
@@ -199,7 +200,7 @@ describe('browser beat preanalysis', () => {
     await expect(h.promise).resolves.toBe(checkpoint.timeline)
     expect(h.fetcher).toHaveBeenCalledOnce()
     expect(hash).toHaveBeenCalledWith('SHA-256', new Uint8Array([1, 2, 3]).buffer)
-    expect(store.get).toHaveBeenCalledWith(expect.stringContaining('beat-this-small0-v1'))
+    expect(store.get).toHaveBeenCalledWith(expect.stringContaining('liora-0.1.0'))
     expect(onPartial).toHaveBeenCalledExactlyOnceWith(checkpoint.timeline)
     expect(h.decode).not.toHaveBeenCalled()
     expect(readModel).not.toHaveBeenCalled()
@@ -255,12 +256,11 @@ describe('browser beat preanalysis', () => {
   it('publishes partial cached coverage before decoder and model preparation begin, then resumes it', async () => {
     const { cache, checkpoint, store } = persistentFixture()
     cache.clear()
-    checkpoint.signature.modelId = 'small'
+    checkpoint.signature.modelId = 'liora'
     const order: string[] = []
     const decoded = deferred<AudioBuffer>()
     const model = deferred<{
       model: ArrayBuffer
-      filterbank: ArrayBuffer
       wasmBinary: ArrayBuffer
     }>()
     const decode = vi.fn(() => {
@@ -276,7 +276,7 @@ describe('browser beat preanalysis', () => {
       audioCache: cache,
       resultCache: store,
       persistent: { trackKey: 'partial-before-prepare', eligible: () => true },
-      modelId: 'small',
+      modelId: 'liora',
       readModel,
       decode,
       onPartial: () => {
@@ -292,11 +292,15 @@ describe('browser beat preanalysis', () => {
     decoded.resolve(audioBuffer())
     model.resolve({
       model: new ArrayBuffer(8),
-      filterbank: new ArrayBuffer(4),
       wasmBinary: new ArrayBuffer(8),
     })
     await flushPromises()
-    expect(h.worker.postMessage.mock.calls[0]![0].checkpoint).toBe(checkpoint)
+    expect(h.worker.postMessage.mock.calls[0]![0]).toMatchObject({
+      type: 'stream',
+      mode: 'liora',
+      firstTick: 24,
+      targetTick: 60,
+    })
     h.worker.reply({ type: 'complete', timeline: fixtureTimeline() })
     await h.promise
     expect(onMetrics).toHaveBeenCalledWith(
@@ -341,7 +345,7 @@ describe('browser beat preanalysis', () => {
       cache.clear()
       const onPartial = vi.fn()
       if (problem === 'missing') vi.mocked(store.get).mockResolvedValue(null)
-      if (problem === 'wrong-model') checkpoint.signature.modelId = 'standard'
+      if (problem === 'wrong-model') checkpoint.signature.modelId = 'liora'
       if (problem === 'wrong-duration') {
         checkpoint.signature.sampleCount = 48000 * 2
         checkpoint.timeline = createBeatTimelineBuffer(2)
@@ -375,7 +379,7 @@ describe('browser beat preanalysis', () => {
       resultCache: store,
       persistent: { trackKey: 'abort-before-decode', eligible: () => true },
       onPartial,
-      modelId: 'small',
+      modelId: 'liora',
       readModel,
     })
     const rejected = expect(h.promise).rejects.toMatchObject({ name: 'AbortError' })
@@ -570,11 +574,10 @@ describe('browser beat preanalysis', () => {
     await h.promise
   })
 
-  it('keeps two models independent and reuses warm workers without reading or transferring model assets again', async () => {
+  it('reuses the warm Liora worker without loading or transferring model assets again', async () => {
     const createWorker = vi.fn(() => new MockWorker() as unknown as Worker)
     const readModel = vi.fn(async () => ({
       model: new ArrayBuffer(8),
-      filterbank: new ArrayBuffer(4),
       wasmBinary: new ArrayBuffer(8),
     }))
     const common = { createWorker, readModel, reuseModelSession: true }
@@ -584,28 +587,25 @@ describe('browser beat preanalysis', () => {
       sessionReused: false,
       backend: 'wasm' as const,
     }
-    const first = harness({ ...common, modelId: 'small' })
-    const second = harness({ ...common, modelId: 'standard' })
+    const first = harness({ ...common, modelId: 'liora' })
     await flushPromises()
-    const small = createWorker.mock.results[0]!.value as unknown as MockWorker
-    const standard = createWorker.mock.results[1]!.value as unknown as MockWorker
-    small.reply({ type: 'complete', timeline: fixtureTimeline(), metrics })
-    standard.reply({ type: 'complete', timeline: fixtureTimeline(), metrics })
-    await Promise.all([first.promise, second.promise])
+    const worker = createWorker.mock.results[0]!.value as unknown as MockWorker
+    worker.reply({ type: 'done', anchors: [], metrics: { ...metrics, totalMs: 32 } })
+    await first.promise
     const onMetrics = vi.fn()
-    const warm = harness({ ...common, modelId: 'small', onMetrics })
+    const warm = harness({ ...common, modelId: 'liora', onMetrics })
     await flushPromises()
-    expect(readModel).toHaveBeenCalledTimes(2)
-    expect(createWorker).toHaveBeenCalledTimes(2)
-    expect(small.terminate).not.toHaveBeenCalled()
-    const [request, transfers] = small.postMessage.mock.calls.at(-1)!
-    expect(request).toMatchObject({ modelId: 'small', retainSession: true })
-    expect(request.model).toBeUndefined()
+    expect(readModel).toHaveBeenCalledOnce()
+    expect(createWorker).toHaveBeenCalledOnce()
+    expect(worker.terminate).not.toHaveBeenCalled()
+    const [request, transfers] = worker.postMessage.mock.calls.at(-1)!
+    expect(request).toMatchObject({ mode: 'liora', type: 'stream' })
+    expect(request.assets).toBeUndefined()
     expect(transfers).toHaveLength(2)
-    small.reply({
-      type: 'complete',
-      timeline: fixtureTimeline(),
-      metrics: { ...metrics, initializationMs: 0, sessionReused: true },
+    worker.reply({
+      type: 'done',
+      anchors: [],
+      metrics: { ...metrics, initializationMs: 0, sessionReused: true, totalMs: 20 },
     })
     await warm.promise
     expect(onMetrics).toHaveBeenCalledExactlyOnceWith(
@@ -621,10 +621,9 @@ describe('browser beat preanalysis', () => {
     const createWorker = vi.fn(() => new MockWorker() as unknown as Worker)
     const readModel = vi.fn(async () => ({
       model: new ArrayBuffer(8),
-      filterbank: new ArrayBuffer(4),
       wasmBinary: new ArrayBuffer(8),
     }))
-    const common = { createWorker, readModel, reuseModelSession: true, modelId: 'small' as const }
+    const common = { createWorker, readModel, reuseModelSession: true, modelId: 'liora' as const }
     const first = harness(common)
     const queued = harness(common)
     const cancelled = expect(queued.promise).rejects.toMatchObject({ name: 'AbortError' })
@@ -644,20 +643,19 @@ describe('browser beat preanalysis', () => {
     await flushPromises()
     expect(createWorker).toHaveBeenCalledOnce()
     const rejected = expect(waiting.promise).rejects.toMatchObject({ name: 'AbortError' })
-    invalidateBeatModelSessions('small')
+    invalidateBeatModelSessions()
     await rejected
     expect(worker.terminate).toHaveBeenCalledOnce()
   })
 
-  it('expires idle model workers, waits for disposal, and bounds missing acknowledgments', async () => {
+  it('expires an idle Liora worker before loading fresh assets', async () => {
     vi.useFakeTimers()
     const createWorker = vi.fn(() => new MockWorker() as unknown as Worker)
     const readModel = vi.fn(async () => ({
       model: new ArrayBuffer(8),
-      filterbank: new ArrayBuffer(4),
       wasmBinary: new ArrayBuffer(8),
     }))
-    const common = { createWorker, readModel, reuseModelSession: true, modelId: 'small' as const }
+    const common = { createWorker, readModel, reuseModelSession: true, modelId: 'liora' as const }
     const first = harness(common)
     await flushPromises()
     const worker = createWorker.mock.results[0]!.value as unknown as MockWorker
@@ -667,12 +665,10 @@ describe('browser beat preanalysis', () => {
       metrics: { initializationMs: 1, inferenceMs: 1, sessionReused: false, backend: 'wasm' },
     })
     await first.promise
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'dispose' })
+    await vi.advanceTimersByTimeAsync(44_999)
+    expect(worker.terminate).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
     const next = harness(common)
-    await flushPromises()
-    expect(createWorker).toHaveBeenCalledOnce()
-    await vi.advanceTimersByTimeAsync(1_000)
     await flushPromises()
     expect(worker.terminate).toHaveBeenCalledOnce()
     expect(createWorker).toHaveBeenCalledTimes(2)
@@ -685,13 +681,12 @@ describe('browser beat preanalysis', () => {
   it('overlaps selected model loading with audio fetch and decode, dispatching only after both are ready', async () => {
     const model = deferred<{
       model: ArrayBuffer
-      filterbank: ArrayBuffer
       wasmBinary: ArrayBuffer
     }>()
     const decoded = deferred<AudioBuffer>()
     const readModel = vi.fn(() => model.promise)
     const decode = vi.fn(() => decoded.promise)
-    const h = harness({ modelId: 'small', readModel, decode })
+    const h = harness({ modelId: 'liora', readModel, decode })
     await flushPromises()
     expect(readModel).toHaveBeenCalledOnce()
     expect(h.fetcher).toHaveBeenCalledOnce()
@@ -703,7 +698,6 @@ describe('browser beat preanalysis', () => {
     expect(h.onStatus.mock.calls.at(-1)![0].phase).toBe('loading-model')
     model.resolve({
       model: new ArrayBuffer(8),
-      filterbank: new ArrayBuffer(4),
       wasmBinary: new ArrayBuffer(8),
     })
     await flushPromises()
@@ -739,12 +733,12 @@ describe('browser beat preanalysis', () => {
       () => model.promise,
     )
     const h = harness({
-      modelId: 'small',
+      modelId: 'liora',
       readModel,
       decode: vi.fn().mockRejectedValue(new Error('bad audio')),
     })
     await expect(h.promise).rejects.toThrow('无法解码')
-    expect(readModel.mock.calls[0]![1].aborted).toBe(true)
+    expect(readModel.mock.calls[0]![0].aborted).toBe(true)
     model.reject(new Error('late model failure'))
     await flushPromises()
     expect(h.createWorker).not.toHaveBeenCalled()
@@ -753,7 +747,7 @@ describe('browser beat preanalysis', () => {
   it('returns prepared PCM to cache when model loading fails after decoding', async () => {
     const audioCache = createBeatAudioCache()
     const model = deferred<never>()
-    const h = harness({ audioCache, modelId: 'small', readModel: () => model.promise })
+    const h = harness({ audioCache, modelId: 'liora', readModel: () => model.promise })
     const completion = expect(h.promise).rejects.toThrow('模型不可用')
     await flushPromises()
     expect(h.decode).toHaveBeenCalledOnce()
@@ -769,12 +763,12 @@ describe('browser beat preanalysis', () => {
     const readModel = vi.fn<NonNullable<BeatPreanalysisDependencies['readModel']>>(
       () => model.promise,
     )
-    const h = harness({ modelId: 'small', readModel, decode: () => decoded.promise })
+    const h = harness({ modelId: 'liora', readModel, decode: () => decoded.promise })
     const completion = expect(h.promise).rejects.toMatchObject({ name: 'AbortError' })
     await flushPromises()
     h.controller.abort()
     await completion
-    expect(readModel.mock.calls[0]![1].aborted).toBe(true)
+    expect(readModel.mock.calls[0]![0].aborted).toBe(true)
     model.reject(new Error('late model rejection'))
     decoded.reject(new Error('late decode rejection'))
     await flushPromises()
@@ -783,12 +777,10 @@ describe('browser beat preanalysis', () => {
 
   it('sends bounded checkpoints without detaching visible timeline buffers and keeps prior coverage during loading', async () => {
     const checkpoint = fixtureCheckpoint()
-    checkpoint.signature.modelId = 'small'
+    checkpoint.signature.modelId = 'liora'
     const readModel = vi.fn().mockResolvedValue({
       model: new ArrayBuffer(8),
-      filterbank: new ArrayBuffer(4),
       wasmBinary: new ArrayBuffer(8),
-      wasmPaths: { mjs: '/runtime.mjs' },
     })
     const onCheckpoint = vi.fn()
     const onPartial = vi.fn()
@@ -796,7 +788,7 @@ describe('browser beat preanalysis', () => {
       checkpoint,
       onCheckpoint,
       onPartial,
-      modelId: 'small',
+      modelId: 'liora',
       readModel,
       durationSeconds: 2,
       getBufferSeconds: () => 60,
@@ -804,7 +796,7 @@ describe('browser beat preanalysis', () => {
     })
     await flushPromises()
     const [request, transfer] = h.worker.postMessage.mock.calls[0]!
-    expect(request).toMatchObject({ checkpoint, bufferSeconds: 60, maxWindows: 3 })
+    expect(request).toMatchObject({ type: 'stream', mode: 'liora', firstTick: 24, targetTick: 60 })
     for (const values of [...checkpoint.timeline.levels, checkpoint.timeline.sustain])
       expect(transfer).not.toContain(values.buffer)
     for (const [status] of h.onStatus.mock.calls)
@@ -813,17 +805,38 @@ describe('browser beat preanalysis', () => {
         durationSeconds: 1,
         completedRanges: checkpoint.timeline.completedRanges,
       })
-    const audio = transferAudio(h.worker)
-    const next = fixtureCheckpoint()
-    next.signature.modelId = 'small'
-    h.worker.reply({ type: 'partial', timeline: next.timeline, checkpoint: next, progress: 0.4 })
-    expect(onCheckpoint).toHaveBeenLastCalledWith(next)
-    expect(onPartial).toHaveBeenLastCalledWith(next.timeline)
-    h.worker.reply({ type: 'buffered', checkpoint: next, audio })
-    await expect(h.promise).resolves.toBe(next.timeline)
+    h.worker.reply({
+      type: 'patch',
+      first: 24,
+      values: new Float32Array(37 * 5).fill(0.5),
+      preview: false,
+    })
+    expect(onCheckpoint).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        timeline: expect.objectContaining({
+          completedRanges: [{ startSeconds: 0, endSeconds: 1 }],
+        }),
+      }),
+    )
+    const next = onPartial.mock.lastCall![0]
+    expect(next.levels[0]).toBe(checkpoint.timeline.levels[0])
+    expect(next.levels[0][24]).toBe(0)
+    expect(next.levels[0][25]).toBe(0.5)
+    h.worker.reply({
+      type: 'done',
+      anchors: [],
+      metrics: {
+        initializationMs: 1,
+        inferenceMs: 1,
+        sessionReused: false,
+        backend: 'wasm',
+        totalMs: 2,
+      },
+    })
+    await expect(h.promise).resolves.toBe(next)
     expect(h.onStatus.mock.lastCall![0]).toMatchObject({
-      progress: 0.4,
-      availableSeconds: 0.4,
+      progress: 1,
+      availableSeconds: 1,
       activeRange: undefined,
     })
     expect(h.worker.terminate).toHaveBeenCalledTimes(1)
@@ -837,7 +850,9 @@ describe('browser beat preanalysis', () => {
     first.worker.reply({ type: 'buffered', checkpoint: fixtureCheckpoint(), audio })
     await first.promise
     expect(audioCache.pcmEntries).toBe(1)
+    const onCheckpoint = vi.fn<(checkpoint: BeatAnalysisCheckpoint) => void>()
     const second = harness({
+      onCheckpoint,
       audioCache,
       checkpoint: fixtureCheckpoint(),
       getBufferSeconds: () => 0.7,
@@ -849,12 +864,61 @@ describe('browser beat preanalysis', () => {
     const returned = transferAudio(second.worker)
     expect(returned.channels[0]![0]).toBe(0.5)
     expect(returned.channels[1]![0]).toBe(-0.25)
-    second.worker.reply({ type: 'complete', timeline: fixtureTimeline(), audio: returned })
+    const timeline = createBeatTimelineBuffer(1)
+    delete timeline.completedRanges
+    delete timeline.builtUntilSeconds
+    second.worker.reply({ type: 'complete', timeline, audio: returned })
     await second.promise
+    const final = onCheckpoint.mock.calls.at(-1)![0]
+    expect(final.signature.sampleCount).toBe(48000)
+    expect(final.completedWindows).toEqual([0])
+    expect(validPersistentCheckpoint(final)).toBe(true)
     expect(audioCache.pcmEntries).toBe(1)
     expect(first.worker.terminate).toHaveBeenCalledTimes(1)
     expect(second.worker.terminate).toHaveBeenCalledTimes(1)
   })
+
+  it.each(['basic', 'liora'] as const)(
+    'avoids re-decoding oversized %s PCM without scanning a whole neighbour',
+    async (mode) => {
+      for (const playing of [false, true]) {
+        const audioCache = createBeatAudioCache({ maxResidentBytes: 1024 })
+        const h = harness({
+          durationSeconds: 31,
+          audioCache,
+          getBufferSeconds: () => 12,
+          maxWindows: 1,
+          getPlaybackState: () => ({ playing, timeSeconds: 0, playbackRate: 1, seeking: false }),
+          decode: async () => audioBuffer({ duration: 31, length: 31 * 8000, sampleRate: 8000 }),
+          ...(mode === 'liora'
+            ? {
+                modelId: mode,
+                readModel: async () => ({
+                  model: new ArrayBuffer(8),
+                  wasmBinary: new ArrayBuffer(8),
+                }),
+              }
+            : {}),
+        })
+        await vi.waitFor(() => expect(h.worker.postMessage).toHaveBeenCalledOnce())
+        const request = h.worker.postMessage.mock.calls[0]![0]
+        const seconds = playing ? 31 : 12
+        if (mode === 'liora') {
+          expect(request).toMatchObject({ type: 'stream', targetTick: seconds * 60 })
+          h.worker.reply({
+            type: 'done',
+            anchors: [],
+            metrics: { totalMs: 10, inferenceMs: 3, initializationMs: 2, sessionReused: false },
+          })
+        } else {
+          expect(request).toMatchObject({ type: 'build', bufferSeconds: seconds, maxWindows: 4 })
+          h.worker.reply({ type: 'complete', timeline: createBeatTimelineBuffer(31) })
+        }
+        await h.promise
+        expect(audioCache.pcmBytes).toBe(0)
+      }
+    },
+  )
 
   it('keeps encoded audio after a hard worker abort and decodes a fresh copy without refetching', async () => {
     const audioCache = createBeatAudioCache()
@@ -1082,19 +1146,17 @@ describe('browser beat preanalysis', () => {
   it('reads only the chosen cached model and transfers its runtime with the audio', async () => {
     const model = {
       model: new ArrayBuffer(8),
-      filterbank: new ArrayBuffer(4),
       wasmBinary: new ArrayBuffer(8),
-      wasmPaths: { mjs: '/models/runtime.mjs' },
     }
     const readModel = vi.fn().mockResolvedValue(model)
-    const h = harness({ modelId: 'standard', readModel })
+    const h = harness({ modelId: 'liora', readModel })
     await flushPromises()
-    expect(readModel).toHaveBeenCalledWith('standard', expect.any(AbortSignal))
+    expect(readModel).toHaveBeenCalledWith(expect.any(AbortSignal))
     expect(h.onStatus).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'loading-model', progress: 0, error: null }),
     )
     const [request, transfer] = h.worker.postMessage.mock.calls[0]!
-    expect(request).toMatchObject({ modelId: 'standard', ...model })
+    expect(request).toMatchObject({ mode: 'liora', assets: model, type: 'stream' })
     expect(transfer).toContain(model.model)
     expect(transfer).toContain(model.wasmBinary)
     h.worker.reply({ type: 'complete', timeline: fixtureTimeline() })
@@ -1103,7 +1165,7 @@ describe('browser beat preanalysis', () => {
 
   it('cancels parallel audio preparation when its selected model is missing, without starting inference', async () => {
     const readModel = vi.fn().mockRejectedValue(new Error('请先下载模型'))
-    const h = harness({ modelId: 'small', readModel })
+    const h = harness({ modelId: 'liora', readModel })
     await expect(h.promise).rejects.toThrow('请先下载模型')
     expect(h.fetcher.mock.calls[0]![1]!.signal!.aborted).toBe(true)
     expect(h.createWorker).not.toHaveBeenCalled()

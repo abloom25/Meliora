@@ -10,7 +10,7 @@
 
   const props = defineProps<{ currentTrack?: Track | null }>()
   const cache = useCacheManagement(toRef(props, 'currentTrack'))
-  const { loading, busy, error, lyrics, modelBytes, tracks, models, beat } = cache
+  const { loading, busy, error, lyrics, modelBytes, tracks, model, beat } = cache
   const budget = ref(beat.value.maxBytes / 1024 / 1024)
   const expanded = ref(false)
   const page = ref(0)
@@ -19,12 +19,8 @@
   const visibleTracks = computed(() =>
     tracks.value.slice(page.value * pageSize, (page.value + 1) * pageSize),
   )
-  const modelIds = ['small', 'standard'] as const
-  const visibleModelIds = computed(() =>
-    modelIds.filter((id) => {
-      const phase = models.value[id].phase
-      return modelBytes.value[id] > 0 || ['downloading', 'ready', 'removing'].includes(phase)
-    }),
+  const showModel = computed(
+    () => modelBytes.value > 0 || ['downloading', 'ready', 'removing'].includes(model.value.phase),
   )
   watch(
     () => beat.value.maxBytes,
@@ -131,32 +127,29 @@
         </Collapse>
       </div>
       <div class="cache-group">
-        <p v-if="!visibleModelIds.length && !modelBytes.runtime" class="cache-note">暂无模型缓存</p>
-        <div v-for="id in visibleModelIds" :key="id" class="cache-model">
+        <p v-if="!showModel" class="cache-note">暂无模型缓存</p>
+        <div v-else class="cache-model">
           <SettingsSectionHeader
-            :title="id === 'small' ? 'Beat This! Small' : 'Beat This! 标准版'"
-            :resettable="models[id].phase !== 'removing'"
+            title="Liora · 流光"
+            :resettable="model.phase !== 'removing'"
             reset-label="删除模型"
             confirm-label="再次点击删除"
             :reset-disabled="!!busy"
-            @reset="cache.removeModel(id)"
+            @reset="cache.removeModel"
           />
           <p>
-            {{ size(modelBytes[id])
+            {{ size(modelBytes)
             }}{{
-              models[id].phase === 'downloading'
+              model.phase === 'downloading'
                 ? ' · 正在下载'
-                : models[id].phase === 'ready'
+                : model.phase === 'ready'
                   ? ' · 已下载'
-                  : models[id].phase === 'removing'
+                  : model.phase === 'removing'
                     ? ' · 正在删除'
                     : ' · 部分下载'
             }}
           </p>
         </div>
-        <p v-if="modelBytes.runtime > 0" class="cache-note">
-          共用运行文件 {{ size(modelBytes.runtime) }}，删除最后一个模型时一并清理。
-        </p>
       </div>
       <p class="cache-note">
         固定的结果优先保留，仍受容量、有效期和版本限制。这里只保存歌词、模型与节拍分析，不保存整首音频。听歌记录在「听歌统计」中单独清理。

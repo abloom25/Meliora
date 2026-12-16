@@ -267,21 +267,21 @@ describe('useBeatPreanalysis playback lifecycle', () => {
   })
   it('cancels stale model analysis and caches each model separately from basic', async () => {
     const h = harness()
-    h.mode.value = 'beat-this-small'
+    h.mode.value = 'basic'
     await flushPromises()
     expect(h.build).not.toHaveBeenCalled()
     h.controller.start()
     await flushPromises()
-    expect(h.build.mock.calls[0]![3]).toMatchObject({ modelId: 'small' })
-    h.mode.value = 'beat-this-standard'
+    expect(h.build.mock.calls[0]![3]!.modelId).toBeUndefined()
+    h.mode.value = 'liora'
     expect(h.build.mock.calls[0]![1].aborted).toBe(true)
     await flushPromises()
-    expect(h.build.mock.calls[1]![3]).toMatchObject({ modelId: 'standard' })
+    expect(h.build.mock.calls[1]![3]).toMatchObject({ modelId: 'liora' })
     h.jobs[0]!.resolve(fixtureTimeline())
     await flushPromises()
     expect(h.controller.timeline.value).toBeNull()
-    const standard = fixtureTimeline()
-    h.jobs[1]!.resolve(standard)
+    const liora = fixtureTimeline()
+    h.jobs[1]!.resolve(liora)
     await flushPromises()
     h.mode.value = 'basic'
     await flushPromises()
@@ -301,8 +301,8 @@ describe('useBeatPreanalysis playback lifecycle', () => {
     })
     h.jobs[2]!.resolve(fixtureTimeline())
     await flushPromises()
-    h.mode.value = 'beat-this-standard'
-    expect(h.controller.timeline.value).toBe(standard)
+    h.mode.value = 'liora'
+    expect(h.controller.timeline.value).toBe(liora)
     expect(h.build).toHaveBeenCalledTimes(3)
   })
   it('shows unsupported capabilities immediately even with analysis disabled and no playback', async () => {

@@ -160,15 +160,15 @@ describe('persistent beat results', () => {
     const fixture = indexedDbFixture()
     const cache = createBeatResultStore()
     const saved = checkpoint()
-    await cache.store.set('song:small:hash', 'song', saved, 0)
-    await cache.store.set('song:standard:hash', 'song', saved, 0)
+    await cache.store.set('song:basic:hash', 'song', saved, 0)
+    await cache.store.set('song:liora:hash', 'song', saved, 0)
     expect(fixture.tables.get('results')?.size).toBe(2)
-    const stored = fixture.tables.get('results')?.get('song:small:hash') as {
+    const stored = fixture.tables.get('results')?.get('song:basic:hash') as {
       checkpoint: ReturnType<typeof checkpoint>
     }
     expect(stored.checkpoint.timeline.levels[0]).toBeInstanceOf(Float32Array)
     saved.timeline.levels[0][0] = 0.9
-    const read = await cache.store.get('song:small:hash')
+    const read = await cache.store.get('song:basic:hash')
     expect(read?.timeline.levels[0]).toBeInstanceOf(Float32Array)
     expect(read?.timeline.levels[0][0]).toBe(0)
     expect(cache.status.value.cachedTracks).toBe(1)
@@ -214,26 +214,26 @@ describe('persistent beat results', () => {
   it('clears one song, prevents stale write resurrection and preserves other tracks', async () => {
     indexedDbFixture()
     const cache = createBeatResultStore()
-    await cache.store.set('one:small', 'one', checkpoint(), 0)
-    await cache.store.set('two:small', 'two', checkpoint(), 0)
-    const late = cache.store.set('one:standard', 'one', checkpoint(), 0)
+    await cache.store.set('one:basic', 'one', checkpoint(), 0)
+    await cache.store.set('two:basic', 'two', checkpoint(), 0)
+    const late = cache.store.set('one:liora', 'one', checkpoint(), 0)
     await cache.removeTrack('one')
     await late
     await cache.store.set('one:late', 'one', checkpoint(), 0)
-    expect(await cache.store.get('one:small')).toBeNull()
-    expect(await cache.store.get('one:standard')).toBeNull()
+    expect(await cache.store.get('one:basic')).toBeNull()
+    expect(await cache.store.get('one:liora')).toBeNull()
     expect(await cache.store.get('one:late')).toBeNull()
-    expect(await cache.store.get('two:small')).not.toBeNull()
+    expect(await cache.store.get('two:basic')).not.toBeNull()
     expect(cache.status.value.cachedTracks).toBe(1)
   })
 
   it('retains pins when a checkpoint is updated and groups model variants by song', async () => {
     indexedDbFixture()
     const cache = createBeatResultStore()
-    await cache.store.set('one:small', 'one', checkpoint(), 0)
-    await cache.store.set('one:standard', 'one', checkpoint(), 0)
+    await cache.store.set('one:basic', 'one', checkpoint(), 0)
+    await cache.store.set('one:liora', 'one', checkpoint(), 0)
     await cache.pinTrack('one', true)
-    await cache.store.set('one:small', 'one', checkpoint(), 0)
+    await cache.store.set('one:basic', 'one', checkpoint(), 0)
     expect(cache.status.value.entries.every((entry) => entry.pinned)).toBe(true)
     expect(groupBeatCacheEntries(cache.status.value.entries)).toMatchObject([
       { track: 'one', variants: 2, pinned: true },

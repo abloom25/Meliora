@@ -79,7 +79,7 @@ describe('service worker background work', () => {
 
   it('leaves optional models to the explicit download cache without background refetching', async () => {
     const event = await dispatchFetch({
-      url: 'https://example.com/models/beat-this/small0-v1-00.bin',
+      url: 'https://example.com/models/liora/vocals-0.1.0.bin',
       cached: new Response('model'),
       network: Promise.resolve(new Response('fresh')),
     })

@@ -6,14 +6,12 @@ export interface BeatInferenceMetrics {
   initializationMs: number
   inferenceMs: number
   sessionReused: boolean
-  backend?: 'webgpu' | 'wasm'
-  featureFrames?: number
-  reusedFeatureFrames?: number
-  /** Frequency pages and readiness flags, excluding PCM, FFT scratch and inference inputs. */
-  featureResidentBytes?: number
-  featurePeakResidentBytes?: number
-  /** Largest single model-input allocation, separate from resident feature pages. */
-  featureInputBytes?: number
+  backend?: 'wasm'
+  /** Size of the actual WASM linear memory. Excludes the browser and decoder. */
+  engineBytes?: number
+  codec?: string
+  firstOutputMs?: number
+  processedSeconds?: number
 }
 
 export interface BeatAnalysisMetrics extends BeatInferenceMetrics {

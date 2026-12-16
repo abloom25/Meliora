@@ -2,7 +2,6 @@
   import { Download, GitFork, PictureInPicture2, SlidersHorizontal } from '@lucide/vue'
   import { storeToRefs } from 'pinia'
   import { computed } from 'vue'
-  import { BEAT_FLASH_RATE_STEPS, sanitizeBeatFlashRate } from '../core/analysis/beat-envelope'
   import type { BeatBuildStatus } from '../core/analysis/beat-timeline'
   import { formatTrackDisplayTitle } from '../core/library/tracks'
   import type { LyricProviderSource, LyricStatus, SleepBoundary, Track } from '../core/types'
@@ -62,6 +61,7 @@
     'dynamicBackground',
     'beatFlash',
     'beatAnalysisMode',
+    'lioraStyle',
     'backgroundBlur',
     'backgroundSaturation',
     'beatBrightness',
@@ -69,18 +69,6 @@
     'beatVisualDelay',
   ]
 
-  // 闪烁频率滑块:档位吸附,滑块值是档位下标,存储的是每拍闪烁次数
-  const BEAT_FLASH_RATE_LABELS = ['每 2 拍', '每拍', '每半拍', '每 ¼ 拍'] as const
-  const beatFlashRateIndex = computed({
-    get: () => BEAT_FLASH_RATE_STEPS.indexOf(sanitizeBeatFlashRate(settings.value.beatFlashRate)),
-    set: (index: number) => {
-      const clamped = Math.max(0, Math.min(BEAT_FLASH_RATE_STEPS.length - 1, Math.round(index)))
-      settings.value.beatFlashRate = BEAT_FLASH_RATE_STEPS[clamped] ?? 1
-    },
-  })
-  const beatFlashRateLabel = computed(
-    () => BEAT_FLASH_RATE_LABELS[beatFlashRateIndex.value] ?? BEAT_FLASH_RATE_LABELS[1],
-  )
   // 闪光延迟:0 表示只用按设备输出延迟的自动补偿;正值让画面更晚,负值更早
   const beatVisualDelayLabel = computed(() => {
     const value = Math.round(settings.value.beatVisualDelay)
@@ -110,7 +98,7 @@
   const backgroundSaturationLabel = computed(
     () => `${Math.round(settings.value.backgroundSaturation * 100)}%`,
   )
-  const beatBrightnessLabel = computed(() => `${Math.round(settings.value.beatBrightness * 100)}%`)
+  const beatIntensityLabel = computed(() => `${Math.round(settings.value.beatBrightness * 100)}%`)
 
   interface SleepTimerState {
     boundary?: SleepBoundary | null
@@ -567,25 +555,22 @@
         <SettingToggleRow
           v-model="settings.beatFlash"
           label="节奏闪光"
-          description="背景随音乐的节奏亮起"
+          :description="
+            settings.dynamicBackground
+              ? '重音处背景更清晰，色彩和明暗随音乐起伏'
+              : '主题色光晕随音乐起伏'
+          "
         />
-        <!-- 同上:闪光关掉后亮度 / 频率 / 延迟都无处生效 -->
+        <!-- 闪光关掉后，相关的风格、亮度和延迟设置也一起收起。 -->
         <Collapse :expanded="settings.beatFlash">
           <BeatAnalysisSettings :status="beatBuild" @retry="emit('beatBuildRetry')" />
           <SettingSlider
             v-model="settings.beatBrightness"
-            label="节奏亮度"
-            :value-text="beatBrightnessLabel"
+            label="节奏强度"
+            :value-text="beatIntensityLabel"
             :min="0"
             :max="0.65"
-            :step="0.05"
-          />
-          <SettingSlider
-            v-model="beatFlashRateIndex"
-            label="闪烁频率"
-            :value-text="beatFlashRateLabel"
-            :min="0"
-            :max="BEAT_FLASH_RATE_STEPS.length - 1"
+            :step="0.01"
           />
           <SettingSlider
             v-model="settings.beatVisualDelay"

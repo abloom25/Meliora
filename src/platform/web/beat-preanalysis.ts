@@ -1,3 +1,8 @@
+import { probeAudio } from './audio-probe'
+import { canStreamAudio, createAudioStream, type AudioStream } from './audio-stream'
+import { prepareWorkerStream } from './stream-analysis'
+import { STREAM_DURATION_LIMIT, type StreamResponse } from '../../core/analysis/stream-analysis'
+import { UnsupportedAudio } from '../../core/audio/packet-bytes'
 import {
   beatRangesDuration,
   normalizeBeatRanges,
@@ -10,16 +15,13 @@ import type {
   BeatAnalysisMetrics,
   BeatPreanalysisResponse,
 } from '../../core/analysis/beat-preanalysis-protocol'
-import { BEAT_THIS_MODELS, type BeatThisModelId } from '../../core/analysis/beat-this-models'
-import type { BeatThisModelAssets } from '../../core/analysis/beat-this-protocol'
+import { LIORA_RATE, LIORA_VERSION, type LioraAssets } from '../../core/analysis/liora'
 import { continuousBeatCoverage, type BeatPlaybackState } from '../../core/analysis/beat-scheduling'
 import {
   createBeatCheckpoint,
   validateBeatCheckpoint,
   type BeatAnalysisCheckpoint,
 } from '../../core/analysis/beat-checkpoint'
-import { beatThisWindows } from '../../core/analysis/beat-this-prediction'
-import { BEAT_THIS_FPS } from '../../core/analysis/beat-this-features'
 import { abortError, cancellable } from './abortable-task'
 import {
   decodeAudioSource,
@@ -29,8 +31,13 @@ import {
   type AudioDecoder,
   type AudioReadOptions,
 } from './audio-source'
-import { readBeatThisModel } from './useBeatThisModels'
-import { sharedAudioCache, type BeatAudioCache, type BeatAudioData } from './beat-audio-cache'
+import { readLioraModel } from './useLioraModel'
+import {
+  pcmBytes,
+  sharedAudioCache,
+  type BeatAudioCache,
+  type BeatAudioData,
+} from './beat-audio-cache'
 import { acquireBeatModelSession, type BeatWorkerLease } from './beat-worker-pool'
 import { beatResultCache, BEAT_RESULT_VERSION, type BeatResultStore } from './beat-result-cache'
 import { validPersistentCheckpoint } from '../../core/analysis/beat-result-cache'
@@ -72,7 +79,7 @@ export interface BeatPreanalysisDependencies extends AudioReadOptions {
   resultCache?: BeatResultStore
   /** Read from the active media element before requesting a full-file decode. */
   durationSeconds?: number
-  modelId?: BeatThisModelId
+  modelId?: 'liora'
   onMetrics?: (metrics: BeatAnalysisMetrics) => void
   /** Test/custom worker factories remain isolated unless explicitly opted in. */
   reuseModelSession?: boolean
@@ -90,7 +97,7 @@ export interface BeatPreanalysisDependencies extends AudioReadOptions {
   getPlaybackState?: () => BeatPlaybackState
   /** Retarget pending windows without reloading audio, the model, or completed results. */
   subscribePriority?: (listener: (playback: BeatPlaybackState) => void) => () => void
-  readModel?: (id: BeatThisModelId, signal: AbortSignal) => Promise<BeatThisModelAssets>
+  readModel?: (signal: AbortSignal) => Promise<LioraAssets>
   decode?: AudioDecoder
   createWorker?: () => Worker
   decodeTimeoutMs?: number
@@ -172,24 +179,24 @@ async function copyChannels(
 }
 
 function analyse(
-  channels: Float32Array<ArrayBuffer>[],
-  sampleRate: number,
+  source: BeatAudioData | AudioStream,
   signal: AbortSignal,
   onProgress: (progress: number, activeRange?: BeatTimeRange) => void,
   dependencies: BeatPreanalysisDependencies,
-  model?: BeatThisModelAssets,
+  model?: LioraAssets,
   onAudioReturned?: (audio: BeatAudioData) => void,
   lease?: BeatWorkerLease,
   started = performance.now(),
   audioIdentity?: string,
 ): Promise<BeatTimeline> {
   return new Promise<BeatTimeline>((resolve, reject) => {
-    const signature = {
-      sampleRate,
-      sampleCount: channels[0]!.length,
-      channels: channels.length,
-      modelId: dependencies.modelId ?? ('basic' as const),
-    }
+    const channels = 'channels' in source ? source.channels : []
+    const sampleRate = 'sampleRate' in source ? source.sampleRate : 48000
+    // postMessage detaches the channel buffers. Their lengths will be zero
+    // by the time a native worker returns its final checkpoint.
+    const sampleCount = channels[0]?.length ?? 0
+    const streaming = 'read' in source || !!dependencies.modelId
+    let streamJob: ReturnType<typeof prepareWorkerStream> | undefined
     signal.throwIfAborted()
     if (!dependencies.createWorker && typeof Worker === 'undefined') {
       reject(new Error('此浏览器无法在后台构建高亮，播放不受影响'))
@@ -199,8 +206,8 @@ function analyse(
       lease?.worker ??
       (dependencies.createWorker
         ? dependencies.createWorker()
-        : dependencies.modelId
-          ? new Worker(new URL('../../workers/beat-this.worker.ts', import.meta.url), {
+        : streaming
+          ? new Worker(new URL('../../workers/stream-analysis.worker.ts', import.meta.url), {
               type: 'module',
             })
           : new Worker(new URL('../../workers/beat-preanalysis.worker.ts', import.meta.url), {
@@ -231,9 +238,19 @@ function analyse(
         (dependencies.modelId ? MODEL_ANALYSIS_TIMEOUT_MS : ANALYSIS_TIMEOUT_MS),
     )
     signal.addEventListener('abort', abort, { once: true })
-    const receive = (message: BeatPreanalysisResponse): void => {
+    const receive = (message: BeatPreanalysisResponse | StreamResponse): void => {
       if (settled) return
-      if (message.type === 'preview') {
+      if (
+        message.type === 'read' ||
+        message.type === 'patch' ||
+        message.type === 'done' ||
+        message.type === 'unsupported'
+      ) {
+        if (!streamJob) throw new Error('音频处理任务不匹配')
+        if (message.type === 'done' && message.pcm)
+          onAudioReturned?.({ ...message.pcm, identity: audioIdentity } as BeatAudioData)
+        streamJob.receive(message)
+      } else if (message.type === 'preview') {
         dependencies.onPreview?.(message.timeline)
       } else if (message.type === 'progress') {
         if (Number.isFinite(message.progress))
@@ -264,10 +281,14 @@ function analyse(
       } else if (message.type === 'complete') {
         if (message.audio)
           onAudioReturned?.({ ...message.audio, identity: audioIdentity } as BeatAudioData)
+        const signature = {
+          sampleRate,
+          sampleCount,
+          channels: channels.length,
+          modelId: dependencies.modelId ?? ('basic' as const),
+        }
         const duration = signature.sampleCount / signature.sampleRate
-        const count = dependencies.modelId
-          ? beatThisWindows(Math.floor(duration * BEAT_THIS_FPS) + 1, duration).length
-          : Math.ceil(duration / 10)
+        const count = Math.ceil(duration / 10)
         const checkpoint = createBeatCheckpoint(
           signature,
           message.timeline,
@@ -295,7 +316,7 @@ function analyse(
         )
       }
     }
-    worker.onmessage = (event: MessageEvent<BeatPreanalysisResponse>): void => {
+    worker.onmessage = (event: MessageEvent<BeatPreanalysisResponse | StreamResponse>): void => {
       try {
         receive(event.data)
       } catch (error) {
@@ -307,9 +328,22 @@ function analyse(
     }
     try {
       const transfer: Transferable[] = [...new Set(channels.map((data) => data.buffer))]
-      if (model) transfer.push(model.model, model.filterbank, model.wasmBinary)
+      if (model) transfer.push(model.model, model.wasmBinary)
+      if (streaming) {
+        streamJob = prepareWorkerStream(
+          worker,
+          dependencies,
+          source,
+          model,
+          started,
+          () => !settled,
+          onProgress,
+          (timeline, keep) => finish(() => resolve(timeline), keep),
+          (error) => finish(() => reject(error)),
+        )
+      }
       worker.postMessage(
-        {
+        streamJob?.request ?? {
           type: 'build',
           channels,
           sampleRate,
@@ -319,15 +353,16 @@ function analyse(
           checkpoint: dependencies.checkpoint,
           bufferSeconds: dependencies.getBufferSeconds?.(),
           maxWindows: dependencies.maxWindows,
-          ...(dependencies.modelId
-            ? { ...model, modelId: dependencies.modelId, retainSession: !!lease }
-            : {}),
         },
         transfer,
       )
       unsubscribePriority = dependencies.subscribePriority?.((playback) => {
         if (settled || !Number.isFinite(playback.timeSeconds)) return
         try {
+          if (streamJob) {
+            streamJob.prioritize(playback.timeSeconds, playback.seeking)
+            return
+          }
           worker.postMessage({
             type: 'prioritize',
             ...playback,
@@ -347,7 +382,8 @@ function analyse(
       unsubscribeYield = dependencies.subscribeYield?.(() => {
         if (settled) return
         try {
-          worker.postMessage({ type: 'yield' })
+          if (streamJob) streamJob.pause()
+          else worker.postMessage({ type: 'yield' })
         } catch (error) {
           finish(() => reject(error))
         }
@@ -366,7 +402,11 @@ async function decodeChannels(
 ): Promise<BeatAudioData> {
   let audio: AudioBuffer
   try {
-    audio = await decodeAudioSource(encoded, signal, dependencies)
+    audio = await decodeAudioSource(encoded, signal, {
+      decode: dependencies.decode,
+      decodeTimeoutMs: dependencies.decodeTimeoutMs,
+      sampleRate: dependencies.modelId ? LIORA_RATE : 48000,
+    })
   } catch (error) {
     if (signal.aborted) throw abortError()
     if (error instanceof Error && /浏览器|超时/.test(error.message)) throw error
@@ -387,6 +427,23 @@ export async function buildBeatTimeline(
   signal: AbortSignal,
   onStatus: (status: BeatBuildStatus) => void,
   dependencies: BeatPreanalysisDependencies = {},
+): Promise<BeatTimeline> {
+  const streaming = !dependencies.decode && !dependencies.createWorker && canStreamAudio()
+  try {
+    return await build(source, signal, onStatus, dependencies, streaming)
+  } catch (error) {
+    signal.throwIfAborted()
+    if (!streaming || !(error instanceof UnsupportedAudio)) throw error
+    return build(source, signal, onStatus, dependencies, false)
+  }
+}
+
+async function build(
+  source: string,
+  signal: AbortSignal,
+  onStatus: (status: BeatBuildStatus) => void,
+  dependencies: BeatPreanalysisDependencies,
+  streaming: boolean,
 ): Promise<BeatTimeline> {
   const started = performance.now()
   const savedTimeline = dependencies.checkpoint?.timeline
@@ -424,7 +481,11 @@ export async function buildBeatTimeline(
   }
   // Reject long tracks before native decoding allocates the full PCM buffer.
   // Metadata can be inaccurate, so validate actual decoded dimensions again below.
-  if (duration > MAX_DURATION_SECONDS || duration * 48000 * 2 > MAX_PCM_SAMPLES) {
+  if (
+    streaming
+      ? duration > STREAM_DURATION_LIMIT
+      : duration > MAX_DURATION_SECONDS || duration * 48000 * 2 > MAX_PCM_SAMPLES
+  ) {
     throw new Error('这首歌曲过长，已跳过高亮构建，播放不受影响')
   }
   const audioCache = dependencies.audioCache ?? sharedAudioCache
@@ -435,6 +496,8 @@ export async function buildBeatTimeline(
   const abortPreparation = (): void => preparation.abort()
   signal.addEventListener('abort', abortPreparation, { once: true })
   let audio = audioCache.takePcm(source)
+  const stream =
+    streaming && !audio ? createAudioStream(source, preparation.signal, dependencies) : undefined
   let encoded: ArrayBuffer | undefined
   let identity = audio?.identity
   let persistenceKey: string | null = null
@@ -463,12 +526,7 @@ export async function buildBeatTimeline(
     cacheOrigin: 'none',
     cacheOnly: false,
     encodedBytes: 0,
-    pcmBytes: audio
-      ? [...new Set(audio.channels.map((channel) => channel.buffer))].reduce(
-          (sum, buffer) => sum + buffer.byteLength,
-          0,
-        )
-      : 0,
+    pcmBytes: audio ? pcmBytes(audio) : 0,
   }
   const publishPartial = (timeline: BeatTimeline): void => {
     completedRanges = normalizeBeatRanges(
@@ -489,7 +547,7 @@ export async function buildBeatTimeline(
         ? JSON.stringify([
             BEAT_RESULT_VERSION,
             persistent.trackKey,
-            dependencies.modelId ? BEAT_THIS_MODELS[dependencies.modelId].version : 'basic',
+            dependencies.modelId ? LIORA_VERSION : 'basic',
             identity,
           ])
         : null
@@ -526,6 +584,17 @@ export async function buildBeatTimeline(
   const prepareSource = (): Promise<void> => {
     sourcePreparation ??= (async () => {
       preparation.signal.throwIfAborted()
+      if (stream) {
+        update('fetching')
+        if (persistent) {
+          identity = (await stream.identity()) ?? undefined
+          registerPersistence()
+        } else await stream.read(0)
+        preparationMetrics.fetchMs = stream.fetchMs
+        preparationMetrics.encodedBytes = stream.networkBytes
+        preparation.signal.throwIfAborted()
+        return
+      }
       if (audio) {
         if (persistent && !identity?.startsWith('sha256:')) {
           const cachedEncoded = audioCache.readEncoded(source)
@@ -576,9 +645,7 @@ export async function buildBeatTimeline(
       audio = await decodeChannels(encoded!, preparation.signal, dependencies)
       if (identity) audio.identity = identity
       identity = audio.identity
-      preparationMetrics.pcmBytes = [
-        ...new Set(audio.channels.map((channel) => channel.buffer)),
-      ].reduce((sum, buffer) => sum + buffer.byteLength, 0)
+      preparationMetrics.pcmBytes = pcmBytes(audio)
     } catch (error) {
       // Cancelled siblings preserve compressed audio; malformed audio is retried fresh.
       if (!preparation.signal.aborted) audioCache.delete(source)
@@ -600,9 +667,7 @@ export async function buildBeatTimeline(
           channels: audio.channels.length,
           modelId: dependencies.modelId ?? 'basic',
         },
-        dependencies.modelId
-          ? beatThisWindows(Math.floor(decodedDuration * BEAT_THIS_FPS) + 1, decodedDuration).length
-          : Math.ceil(decodedDuration / 10),
+        Math.ceil(decodedDuration / 10),
       )
       return true
     } catch {
@@ -662,9 +727,20 @@ export async function buildBeatTimeline(
     // read PCM if smart mixing actually needs the missing cues.
     if (dependencies.onMixSilence && !saved.mixSilence?.edgePower) {
       try {
-        await decodeSource()
-        preparation.signal.throwIfAborted()
-        saved.mixSilence = measureMixSilence(audio!.channels, audio!.sampleRate)
+        if (stream) {
+          const result = await probeAudio(
+            source,
+            duration,
+            preparation.signal,
+            'edges',
+            dependencies,
+          )
+          if (result?.mix) saved.mixSilence = result.mix
+        } else {
+          await decodeSource()
+          preparation.signal.throwIfAborted()
+          saved.mixSilence = measureMixSilence(audio!.channels, audio!.sampleRate)
+        }
         if (persistent && persistenceKey && canRestore())
           void resultCache
             .set(persistenceKey, persistent.trackKey, saved, persistenceGeneration)
@@ -724,7 +800,7 @@ export async function buildBeatTimeline(
     }
     preparation.signal.throwIfAborted()
     let modelReady = !dependencies.modelId
-    const prepareModel = async (): Promise<BeatThisModelAssets | undefined> => {
+    const prepareModel = async (): Promise<LioraAssets | undefined> => {
       preparation.signal.throwIfAborted()
       if (!dependencies.modelId) return undefined
       const modelStarted = performance.now()
@@ -734,7 +810,7 @@ export async function buildBeatTimeline(
           dependencies.reuseModelSession ??
           (!dependencies.createWorker && !dependencies.readModel)
         ) {
-          lease = await acquireBeatModelSession(dependencies.modelId, preparation.signal)
+          lease = await acquireBeatModelSession(preparation.signal)
           lease.signal.addEventListener('abort', abortPreparation, { once: true })
           if (lease.signal.aborted) preparation.abort()
           preparation.signal.throwIfAborted()
@@ -743,9 +819,9 @@ export async function buildBeatTimeline(
             return undefined
           }
         }
-        const readModel = dependencies.readModel ?? readBeatThisModel
-        const model = await cancellable<BeatThisModelAssets>(
-          () => readModel(dependencies.modelId!, preparation.signal),
+        const readModel = dependencies.readModel ?? readLioraModel
+        const model = await cancellable<LioraAssets>(
+          () => readModel(preparation.signal),
           preparation.signal,
           FETCH_TIMEOUT_MS,
           '模型读取超时，请重新尝试',
@@ -760,7 +836,7 @@ export async function buildBeatTimeline(
     // A cache candidate is resolved first so it never waits on unavailable assets.
     const [model] = await Promise.all([
       prepareModel(),
-      decodeSource().then(() => {
+      (stream ? prepareSource() : decodeSource()).then(() => {
         if (!modelReady && !preparation.signal.aborted) update('loading-model')
       }),
     ]).catch((error: unknown) => {
@@ -768,8 +844,8 @@ export async function buildBeatTimeline(
       throw error
     })
     preparation.signal.throwIfAborted()
-    const { channels, sampleRate } = audio!
-    durationSeconds = channels[0]!.length / sampleRate
+    const sampleRate = audio?.sampleRate ?? (dependencies.modelId ? LIORA_RATE : 48000)
+    durationSeconds = audio ? audio.channels[0]!.length / sampleRate : duration
     if (checkpoint && (!matchesAudio(checkpoint) || (restoredFromDisk && !canRestore()))) {
       checkpoint = undefined
       preparationMetrics.cacheOrigin = 'none'
@@ -779,8 +855,8 @@ export async function buildBeatTimeline(
       const empty = createBeatCheckpoint(
         {
           sampleRate,
-          sampleCount: channels[0]!.length,
-          channels: channels.length,
+          sampleCount: audio ? audio.channels[0]!.length : Math.round(duration * sampleRate),
+          channels: audio?.channels.length ?? 2,
           modelId: dependencies.modelId ?? 'basic',
         },
         createBeatTimelineBuffer(durationSeconds),
@@ -791,13 +867,19 @@ export async function buildBeatTimeline(
       publishPartial(empty.timeline)
     }
     update('analysing')
-    const mixSilence = checkpoint?.mixSilence?.edgePower
-      ? checkpoint.mixSilence
-      : measureMixSilence(channels, sampleRate)
-    dependencies.onMixSilence?.(mixSilence)
-    return await analyse(
-      channels,
-      sampleRate,
+    const mixSilence =
+      checkpoint?.mixSilence?.edgePower || !audio || !dependencies.onMixSilence
+        ? checkpoint?.mixSilence
+        : measureMixSilence(audio.channels, sampleRate)
+    if (mixSilence) dependencies.onMixSilence?.(mixSilence)
+    let latest: BeatAnalysisCheckpoint | undefined
+    // Native decoding is indivisible. If the result cannot fit in the cache,
+    // finish the active track in one pass while still publishing each window.
+    // An idle neighbour only needs its intro. Playback can still preempt either.
+    const singlePass = !!audio && (preparationMetrics.pcmBytes ?? 0) > audioCache.pcmCapacityBytes
+    const decodedSeconds = durationSeconds
+    const result = await analyse(
+      stream ?? audio!,
       preparation.signal,
       (progress, nextRange) => {
         activeRange = nextRange
@@ -805,15 +887,24 @@ export async function buildBeatTimeline(
       },
       {
         ...dependencies,
+        ...(singlePass
+          ? {
+              maxWindows: Math.ceil(decodedSeconds / 10),
+              getBufferSeconds: () =>
+                dependencies.getPlaybackState?.().playing === false
+                  ? (dependencies.getBufferSeconds?.() ?? decodedSeconds)
+                  : decodedSeconds,
+            }
+          : {}),
         checkpoint,
-        onMetrics: (metrics) => dependencies.onMetrics?.({ ...metrics, ...preparationMetrics }),
+        onMetrics: (metrics) =>
+          dependencies.onMetrics?.(
+            stream ? { ...preparationMetrics, ...metrics } : { ...metrics, ...preparationMetrics },
+          ),
         onCheckpoint: (next) => {
-          next.mixSilence = mixSilence
+          if (!next.mixSilence) next.mixSilence = mixSilence
+          latest = next
           dependencies.onCheckpoint?.(next)
-          if (persistenceKey && persistent && canRestore() && !preparation.signal.aborted)
-            void resultCache
-              .set(persistenceKey, persistent.trackKey, next, persistenceGeneration)
-              .catch(() => {})
         },
         onPartial: publishPartial,
       },
@@ -821,9 +912,15 @@ export async function buildBeatTimeline(
       (returned) => audioCache.putPcm(source, returned),
       lease,
       started,
-      audio!.identity,
+      audio?.identity,
     )
+    if (latest && persistenceKey && persistent && canRestore() && !signal.aborted)
+      void resultCache
+        .set(persistenceKey, persistent.trackKey, latest, persistenceGeneration)
+        .catch(() => {})
+    return result
   } finally {
+    stream?.close()
     signal.removeEventListener('abort', abortPreparation)
     lease?.signal.removeEventListener('abort', abortPreparation)
     lease?.release(false)

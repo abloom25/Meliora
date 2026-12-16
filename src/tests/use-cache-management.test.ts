@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   resetNative: vi.fn(),
   resetTracks: vi.fn(),
   player: {
-    settings: { beatAnalysisMode: 'beat-this-small' },
+    settings: { beatAnalysisMode: 'liora' },
     tracks: [{ id: 'song', kind: 'local', title: '曲库歌曲', artist: '歌手' }],
   },
 }))
@@ -38,13 +38,10 @@ vi.mock('../platform/web/lyrics-cache', () => ({
 vi.mock('../platform/web/listening-history', async () => ({
   listeningStatsSummary: (await import('vue')).ref({ trackedTracks: [] }),
 }))
-vi.mock('../platform/web/useBeatThisModels', async () => {
-  const status = (await import('vue')).ref({
-    small: { phase: 'ready' },
-    standard: { phase: 'missing' },
-  })
+vi.mock('../platform/web/useLioraModel', async () => {
+  const status = (await import('vue')).ref({ phase: 'ready' })
   return {
-    useBeatThisModels: () => ({
+    useLioraModel: () => ({
       status,
       initialize: mocks.initialize,
       savedBytes: mocks.savedBytes,
@@ -59,9 +56,9 @@ vi.mock('../services/lyrics', () => ({ resetTrackLyricsCache: mocks.resetTracks 
 
 beforeEach(() => {
   vi.resetAllMocks()
-  mocks.savedBytes.mockResolvedValue({ small: 10, standard: 0, runtime: 2 })
+  mocks.savedBytes.mockResolvedValue(12)
   mocks.stats.mockResolvedValue({ entries: 1, bytes: 100, storageAvailable: true })
-  mocks.player.settings.beatAnalysisMode = 'beat-this-small'
+  mocks.player.settings.beatAnalysisMode = 'liora'
 })
 
 function setup() {
@@ -82,9 +79,9 @@ describe('cache management orchestration', () => {
     const { management, wrapper } = setup()
     await flushPromises()
     expect(management.tracks.value[0]?.title).toBe('曲库歌曲')
-    await management.removeModel('small')
+    await management.removeModel()
     expect(mocks.player.settings.beatAnalysisMode).toBe('basic')
-    expect(mocks.removeModel).toHaveBeenCalledWith('small')
+    expect(mocks.removeModel).toHaveBeenCalledOnce()
     wrapper.unmount()
   })
   it('clears all lyric memory tiers without deleting analysis caches', async () => {

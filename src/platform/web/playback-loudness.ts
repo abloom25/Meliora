@@ -1,3 +1,5 @@
+import { probeAudio } from './audio-probe'
+import { STREAM_DURATION_LIMIT } from '../../core/analysis/stream-analysis'
 import { measurePlaybackGain } from '../../core/audio/loudness'
 import { sharedAudioCache } from './beat-audio-cache'
 import { decodeAudioSource, readAudio } from './audio-source'
@@ -11,6 +13,9 @@ export async function readPlaybackGain(
   signal.throwIfAborted()
   const pcm = sharedAudioCache.peekPcm(source)
   if (pcm) return measurePlaybackGain(pcm.channels, pcm.sampleRate)
+  if (!(duration > 0 && duration <= STREAM_DURATION_LIMIT)) return null
+  const streamed = await probeAudio(source, duration, signal, 'gain', { maxAudioBytes: byteLimit })
+  if (streamed) return streamed.gain ?? null
   // Bound both compressed transfers and the expected stereo decode allocation.
   if (!(duration > 0 && duration * 48000 * 2 <= 32 * 1024 * 1024)) return null
   const encoded =

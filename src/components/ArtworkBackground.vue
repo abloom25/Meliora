@@ -100,7 +100,7 @@
     opacity: var(--artwork-base-opacity, 0.72);
   }
   .artwork-bright {
-    opacity: calc(var(--beat-level, 0) * var(--beat-brightness, 0));
+    opacity: var(--artwork-mix, 0);
     display: var(--artwork-bright-display, block);
     will-change: var(--artwork-will-change, auto);
   }

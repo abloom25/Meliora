@@ -6,16 +6,7 @@ export interface BeatCheckpointSignature {
   sampleRate: number
   sampleCount: number
   channels: number
-  modelId: 'basic' | 'small' | 'standard'
-}
-
-/** Only the interpolation support around an unfinished model-window boundary. */
-export interface BeatThisSeamCheckpoint {
-  windowIndex: number
-  side: 'left' | 'right'
-  firstFrame: number
-  levels: BeatTimeline['levels']
-  sustain: Float32Array
+  modelId: 'basic' | 'liora'
 }
 
 export interface BeatAnalysisCheckpoint {
@@ -25,7 +16,6 @@ export interface BeatAnalysisCheckpoint {
   timeline: BeatTimeline
   completedWindows: number[]
   estimatedWorkMs: number
-  seams?: BeatThisSeamCheckpoint[]
 }
 
 export interface BeatCheckpointAudio {
@@ -34,20 +24,11 @@ export interface BeatCheckpointAudio {
   identity?: string
 }
 
-export function cloneBeatSeam(seam: BeatThisSeamCheckpoint): BeatThisSeamCheckpoint {
-  return {
-    ...seam,
-    levels: seam.levels.map((values) => values.slice()) as BeatTimeline['levels'],
-    sustain: seam.sustain.slice(),
-  }
-}
-
 export function createBeatCheckpoint(
   signature: BeatCheckpointSignature,
   timeline: BeatTimeline,
   completed: ReadonlySet<number>,
   estimatedWorkMs: number,
-  seams?: readonly BeatThisSeamCheckpoint[],
 ): BeatAnalysisCheckpoint {
   return {
     version: 1,
@@ -55,18 +36,15 @@ export function createBeatCheckpoint(
     timeline: snapshotBeatTimeline(timeline),
     completedWindows: [...completed].sort((left, right) => left - right),
     estimatedWorkMs,
-    ...(seams ? { seams: seams.map(cloneBeatSeam) } : {}),
   }
 }
 
 export function beatCheckpointBuffers(checkpoint: BeatAnalysisCheckpoint): ArrayBuffer[] {
   return [
     ...new Set(
-      [
-        ...checkpoint.timeline.levels,
-        checkpoint.timeline.sustain,
-        ...(checkpoint.seams ?? []).flatMap((seam) => [...seam.levels, seam.sustain]),
-      ].map((values) => values.buffer as ArrayBuffer),
+      [...checkpoint.timeline.levels, checkpoint.timeline.sustain].map(
+        (values) => values.buffer as ArrayBuffer,
+      ),
     ),
   ]
 }
@@ -79,8 +57,11 @@ export function validateBeatCheckpoint(
   const duration = signature.sampleCount / signature.sampleRate
   const data = checkpoint.timeline
   const expectedFrames = Math.ceil(duration / (1 / 60)) + 1
-  const validValues = (values: Float32Array, length: number): boolean =>
-    values instanceof Float32Array && values.length === length && values.every(Number.isFinite)
+  const validValues = (values: Float32Array, length: number): boolean => {
+    if (!(values instanceof Float32Array) || values.length !== length) return false
+    for (let i = 0; i < length; i++) if (!Number.isFinite(values[i])) return false
+    return true
+  }
   if (
     checkpoint.version !== 1 ||
     (Object.keys(signature) as Array<keyof BeatCheckpointSignature>).some(
@@ -107,26 +88,6 @@ export function validateBeatCheckpoint(
     )
   )
     throw new Error('节拍续建缓存与音频不匹配，请重新构建')
-  const seen = new Set<string>()
-  for (const seam of checkpoint.seams ?? []) {
-    const key = `${seam.windowIndex}:${seam.side}`
-    if (
-      signature.modelId === 'basic' ||
-      !checkpoint.completedWindows.includes(seam.windowIndex) ||
-      (seam.side !== 'left' && seam.side !== 'right') ||
-      !Number.isInteger(seam.firstFrame) ||
-      seam.firstFrame < 0 ||
-      seam.sustain.length < 2 ||
-      seam.sustain.length > 33 ||
-      seam.firstFrame + seam.sustain.length > expectedFrames ||
-      seam.levels.length !== 4 ||
-      !seam.levels.every((values) => validValues(values, seam.sustain.length)) ||
-      !validValues(seam.sustain, seam.sustain.length) ||
-      seen.has(key)
-    )
-      throw new Error('节拍续建接缝数据无效，请重新构建')
-    seen.add(key)
-  }
 }
 
 /** Restrict the adaptive scheduler to the requested playback buffer and its seams. */

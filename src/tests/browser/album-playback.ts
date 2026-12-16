@@ -3,6 +3,7 @@ import { createApp, h, watch } from 'vue'
 import { useAudioPlayer } from '../../composables/useAudioPlayer'
 import { usePlayerStore } from '../../stores/player'
 import { measurePlaybackGain } from '../../core/audio/loudness'
+import { canStreamAudio, streamBufferBytes } from '../../platform/web/audio-stream'
 import { sharedAudioCache } from '../../platform/web/beat-audio-cache'
 import type { Track } from '../../core/types'
 import { createMemoryStore } from '../../core/platform/storage'
@@ -51,6 +52,14 @@ async function run() {
   const connect = AnalyserNode.prototype.connect
   const decode = BaseAudioContext.prototype.decodeAudioData
   let decodes = 0
+  const post = Worker.prototype.postMessage
+  const jobs: string[] = []
+  Worker.prototype.postMessage = new Proxy(post, {
+    apply(fn, worker, args) {
+      if (args[0]?.type === 'probe') jobs.push(args[0].goal)
+      return Reflect.apply(fn, worker, args)
+    },
+  })
   window.AudioContext = new Proxy(NativeContext, { construct: () => context })
   AnalyserNode.prototype.connect = new Proxy(connect, {
     apply(fn, node, args) {
@@ -121,6 +130,7 @@ async function run() {
       })
       blocks = []
       decodes = 0
+      jobs.length = 0
       app.use(pinia).mount('#player')
       try {
         if (scenario === 'album-stop') player.setBoundary('album')
@@ -171,7 +181,7 @@ async function run() {
         const b = locate(samples, expectedSecond.subarray(margin, margin + 64))
         const gap = b - a - margin * 2
         const path = player.lastTransition.value
-        result.textContent += `${scenario}: ${gap} frames, ${decodes} decodes, ${path}\n`
+        result.textContent += `${scenario}: ${gap} frames, ${decodes} native decodes, ${jobs.join('+') || 'cached'}, ${path}\n`
         if (
           scenario === 'slow'
             ? gap <= 0 || !path.includes('原生切换')
@@ -180,8 +190,18 @@ async function run() {
           throw new Error('实测接缝或切换路径与预期不符\n' + phases.join('\n'))
         }
         if (scenario !== 'slow') {
-          if (primed && decodes !== 0) throw new Error('命中 PCM 缓存后仍然重新解码')
-          if (!primed && decodes === 0) throw new Error('未走到冷缓存解码路径')
+          if (primed && (decodes !== 0 || jobs.length))
+            throw new Error('命中 PCM 缓存后仍然重新解码')
+          if (!primed && canStreamAudio()) {
+            if (decodes !== 0 || jobs.join(',') !== 'tail,album')
+              throw new Error('未正确分块读取曲尾和下一首')
+            if (
+              streamBufferBytes() > 3 * 1024 * 1024 ||
+              sharedAudioCache.pcmBytes ||
+              sharedAudioCache.encodedBytes
+            )
+              throw new Error('流式解码保留了超额缓冲')
+          } else if (!primed && decodes !== 2) throw new Error('未走到兼容解码路径')
           for (let i = 0; i < margin; i++) {
             if (
               Math.abs(samples[a + i]! - expectedFirst[first.length - margin + i]!) > 0.0001 ||
@@ -203,6 +223,7 @@ async function run() {
   } finally {
     window.AudioContext = NativeContext
     AnalyserNode.prototype.connect = connect
+    Worker.prototype.postMessage = post
     BaseAudioContext.prototype.decodeAudioData = decode
     setSettingsStore(null)
     sharedAudioCache.clear()

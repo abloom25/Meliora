@@ -24,3 +24,6 @@
 *.pdf text=false
 *.zip text=false
 *.gz text=false
+/public/models/liora/*.bin -text
+/public/models/liora/*.wasm -text
+/public/models/liora/notices/* -text

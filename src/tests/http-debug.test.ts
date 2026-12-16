@@ -141,8 +141,8 @@ describe('HTTP diagnostic observation', () => {
     ['/meting?type=lrc&id=123', 'Meting 歌词'],
     ['/meting?type=song&id=123', 'Meting 音频'],
     ['/meting?type=pic&id=123', 'Meting 封面'],
-    ['/models/beat-this/small0-v1-00.bin', 'Beat This Small 模型'],
-    ['/models/beat-this/final0-v1-00.bin', 'Beat This 标准模型'],
+    ['/models/liora/vocals-0.1.0.bin', 'Liora 人声权重'],
+    ['/models/liora/engine-0.1.0-simd.wasm', 'Liora 引擎'],
     ['/secret-session/private.json?token=foo#bar', '其他资源'],
   ])('labels known purpose without retaining the address (%s)', (url, label) => {
     expect(runtimeResourceLabel(url)).toBe(label)

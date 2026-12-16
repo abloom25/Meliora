@@ -34,6 +34,7 @@ const defaultSettings: PlayerSettings = {
   dynamicBackground: true,
   beatFlash: true,
   beatAnalysisMode: 'basic',
+  lioraStyle: 'brightness',
   backgroundBlur: 90,
   backgroundSaturation: 1.15,
   beatBrightness: 0.28,
@@ -178,6 +179,27 @@ describe('usePreloadPool', () => {
       expect(signals).toHaveLength(2)
       expect(signals[1]!.aborted).toBe(false)
       expect(load.mock.contexts).not.toContain(audio)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('gives Liora the next slot without starting a third media download', async () => {
+    vi.useFakeTimers()
+    const settings = ref<PlayerSettings>({
+      ...defaultSettings,
+      beatFlash: true,
+      beatAnalysisMode: 'liora',
+    })
+    const { pool, store, wrapper } = mountPool(settings)
+    try {
+      store.selectTrack(tracks[1]!, tracks)
+      pool.preloadAdjacentTracks()
+      expect(pool.preloadSlots.next.track?.id).toBe('3')
+      expect(pool.preloadSlots.previous.track).toBeNull()
+      settings.value.beatAnalysisMode = 'basic'
+      await vi.advanceTimersByTimeAsync(1)
+      expect(pool.preloadSlots.previous.track?.id).toBe('1')
     } finally {
       wrapper.unmount()
       vi.useRealTimers()

@@ -127,7 +127,7 @@ function panel(overrides: Partial<InstanceType<typeof PlayerDebugPanel>['$props'
 afterEach(() => vi.unstubAllGlobals())
 
 describe('PlayerDebugPanel', () => {
-  it('distinguishes a cache-only build and bounded feature memory from playback timing', () => {
+  it('distinguishes analysis metrics from playback timing', () => {
     const wrapper = panel({
       scheduler: scheduler({
         metrics: {
@@ -143,17 +143,16 @@ describe('PlayerDebugPanel', () => {
           modelPreparationMs: 0,
           fetchMs: 30,
           hashMs: 5,
-          featureResidentBytes: 819200,
-          featurePeakResidentBytes: 820800,
-          featureInputBytes: 768000,
+          engineBytes: 27328512,
+          codec: '流式 · flac',
         },
       }),
     })
     const details = wrapper.get('[aria-label="最近一轮构建耗时"]')
     expect(details.text()).toContain('本地持久缓存 · 直接恢复结果')
     expect(details.text()).toContain('41 ms')
-    expect(details.text()).toContain('0.78 / 0.78 MiB')
-    expect(details.text()).toContain('0.73 MiB')
+    expect(details.text()).toContain('26.06 MiB')
+    expect(details.text()).toContain('流式 · flac')
     expect(details.text()).toContain('并行阶段耗时不能相加')
     expect(details.text()).not.toContain(privateUrl)
     wrapper.unmount()
@@ -170,7 +169,7 @@ describe('PlayerDebugPanel', () => {
       handoffPending: true,
     }
     const wrapper = panel({
-      beat: beat({ mode: 'beat-this-small', current: sample({ timing }) }),
+      beat: beat({ mode: 'liora', current: sample({ timing }) }),
       build: { phase: 'analysing', progress: 0, error: null, completedRanges: [] },
       playbackSeconds: 14,
       durationSeconds: 180,
@@ -183,13 +182,15 @@ describe('PlayerDebugPanel', () => {
     expect(wrapper.findAll('.debug-range-completed')).toHaveLength(0)
     await wrapper.setProps({
       beat: beat({
-        mode: 'beat-this-small',
+        mode: 'liora',
+        lioraStyle: 'pulse',
         current: sample({
           timing: { ...timing, timelineSource: 'model', handoffPending: false },
         }),
       }),
     })
     expect(wrapper.get('[data-testid="timing-source"]').text()).toBe('模型分析')
+    expect(wrapper.text()).toContain('Liora · 流光 · 跟拍')
     expect(wrapper.text()).toContain('已接管')
     wrapper.unmount()
   })

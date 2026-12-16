@@ -1,18 +1,15 @@
+import { type AudioReadOptions, AudioNetworkError } from './audio-stream'
+import { probeAudio } from './audio-probe'
+import { MAX_ALBUM_SAMPLES } from '../../core/audio/audio-probe'
 import { httpFetch, type HttpFetcher } from '../../services/http'
 import { sharedAudioCache, type BeatAudioCache, type BeatAudioData } from './beat-audio-cache'
 import { abortError, cancellable } from './abortable-task'
 
 export const FETCH_TIMEOUT_MS = 120_000
 const DECODE_TIMEOUT_MS = 45_000
-const MAX_ALBUM_SAMPLES = 32 * 1024 * 1024
 export const MAX_AUDIO_BYTES = 64 * 1024 * 1024
 export type AudioDecoder = (encoded: ArrayBuffer) => Promise<AudioBuffer>
-export class AudioNetworkError extends Error {}
-export interface AudioReadOptions {
-  fetcher?: HttpFetcher
-  fetchTimeoutMs?: number
-  maxAudioBytes?: number
-}
+export { AudioNetworkError, type AudioReadOptions } from './audio-stream'
 
 const nativeDecodeLane = {}
 const decoderQueues = new WeakMap<object, Promise<void>>()
@@ -48,6 +45,8 @@ async function downloadAudio(
     if (/text\/html|application\/(?:json|vnd\.apple\.mpegurl)|mpegurl/i.test(contentType))
       throw new Error('这个音源不提供完整音频文件，暂时无法构建高亮')
     const declaredSize = Number(response.headers.get('content-length'))
+    if (!Number.isSafeInteger(declaredSize) || declaredSize < 0)
+      throw new AudioNetworkError('音频长度无效')
     if (declaredSize > maximum) throw new Error('这首歌曲文件较大，已跳过高亮构建')
     onProgress(0, declaredSize || 0)
     controller.signal.throwIfAborted()
@@ -60,16 +59,24 @@ async function downloadAudio(
       return data
     }
     const reader = response.body.getReader()
-    const chunks: Uint8Array<ArrayBuffer>[] = []
+    // A declared body goes directly into its decoder allocation. Do not retain
+    // every network chunk and then concatenate another full track.
+    let encoded = new Uint8Array(declaredSize || Math.min(maximum, 64 * 1024))
     let received = 0
     try {
       for (;;) {
         controller.signal.throwIfAborted()
         const { done, value } = await reader.read()
         if (done) break
-        received += value.byteLength
-        if (received > maximum) throw new Error('这首歌曲文件较大，已跳过高亮构建')
-        chunks.push(value)
+        const end = received + value.byteLength
+        if (end > maximum) throw new Error('这首歌曲文件较大，已跳过高亮构建')
+        if (end > encoded.length) {
+          const next = new Uint8Array(Math.min(maximum, Math.max(end, encoded.length * 2)))
+          next.set(encoded)
+          encoded = next
+        }
+        encoded.set(value, received)
+        received = end
         onProgress(
           declaredSize > 0 ? Math.min(1, received / declaredSize) : 0,
           Math.max(received, declaredSize || 0),
@@ -81,14 +88,8 @@ async function downloadAudio(
     }
     controller.signal.throwIfAborted()
     if (!received) throw new Error('音频文件为空，暂时无法构建高亮')
-    const encoded = new Uint8Array(received)
-    let offset = 0
-    for (const chunk of chunks) {
-      encoded.set(chunk, offset)
-      offset += chunk.length
-    }
     onProgress(1, received)
-    return encoded.buffer
+    return encoded.length === received ? encoded.buffer : encoded.buffer.slice(0, received)
   } catch (error) {
     if (signal.aborted) throw abortError()
     if (timedOut) throw new AudioNetworkError('读取音频超时，可稍后重新构建高亮', { cause: error })
@@ -216,11 +217,11 @@ export async function readAudio(
   return result
 }
 
-function decodeAudio(encoded: ArrayBuffer): Promise<AudioBuffer> {
+function decodeAudio(encoded: ArrayBuffer, sampleRate = 48000): Promise<AudioBuffer> {
   if (typeof OfflineAudioContext === 'undefined')
     throw new Error('此浏览器无法预分析音频，播放不受影响')
   // This context only decodes; it never connects to the playback graph or audio hardware.
-  const context = new OfflineAudioContext(1, 1, 48000)
+  const context = new OfflineAudioContext(1, 1, sampleRate)
   return context.decodeAudioData(encoded)
 }
 
@@ -261,14 +262,19 @@ function decodeSerially(
 export async function decodeAudioSource(
   encoded: ArrayBuffer,
   signal: AbortSignal,
-  options: { decode?: AudioDecoder; decodeTimeoutMs?: number; context?: AudioContext } = {},
+  options: {
+    decode?: AudioDecoder
+    decodeTimeoutMs?: number
+    context?: AudioContext
+    sampleRate?: number
+  } = {},
 ): Promise<AudioBuffer> {
   const context = options.context
   const decoder =
     options.decode ??
     (context && context.sampleRate !== 48000
       ? (bytes: ArrayBuffer) => context.decodeAudioData(bytes)
-      : decodeAudio)
+      : (bytes: ArrayBuffer) => decodeAudio(bytes, options.sampleRate))
   const decodeController = new AbortController()
   const abort = (): void => decodeController.abort()
   signal.addEventListener('abort', abort, { once: true })
@@ -354,7 +360,7 @@ async function fillPlaybackBuffer(
   return { buffer, firstFrame: 0 }
 }
 
-/** Decode the same complete source used for analysis, at the playback device's rate.
+/** Decode at the playback device's rate, sharing compressed pages with analysis.
  * Keep only the last four seconds of a track already playing through a media element. */
 export async function readAlbumAudio(
   source: string,
@@ -364,15 +370,29 @@ export async function readAlbumAudio(
   signal: AbortSignal,
   onPhase?: (phase: 'read' | 'decode') => void,
 ): Promise<{ buffer: AudioBuffer; firstFrame: number }> {
-  if (!(duration > 0 && duration * context.sampleRate * 2 <= MAX_ALBUM_SAMPLES))
+  if (
+    !(
+      duration > 0 &&
+      Number.isFinite(duration) &&
+      (tailOnly ? Math.min(4, duration) : duration) * context.sampleRate * 2 <= MAX_ALBUM_SAMPLES
+    )
+  )
     throw new Error('Album PCM exceeds playback budget')
   signal.throwIfAborted()
   const cached = await copyCachedTrack(source, context, duration, tailOnly, signal)
   signal.throwIfAborted()
   if (cached) return cached
+  onPhase?.('read')
+  const streamed = await probeAudio(source, duration, signal, tailOnly ? 'tail' : 'album', {
+    context,
+    onDecode: () => onPhase?.('decode'),
+  })
+  signal.throwIfAborted()
+  if (streamed?.playback) return streamed.playback
+  if (duration * context.sampleRate * 2 > MAX_ALBUM_SAMPLES)
+    throw new Error('Album PCM exceeds playback budget')
   let encoded = sharedAudioCache.readEncoded(source)
   if (!encoded) {
-    onPhase?.('read')
     encoded = await readAudio(source, signal, () => {}, {
       maxAudioBytes: 32 * 1024 * 1024,
     })
