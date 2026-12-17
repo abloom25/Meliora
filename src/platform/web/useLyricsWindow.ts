@@ -133,7 +133,7 @@ const popupStyles = `
   .line[data-lyric-layered] .lyric-original-dim { opacity: 1; }
   .line[data-lyric-bright] .lyric-original { opacity: 1; }
   .line[data-lyric-bright] .lyric-original-dim { opacity: 0; }
-  .roman,.translation { display: block; margin-top: .25em; font-size: max(12px,.68em); line-height: 1.4; letter-spacing: 0; opacity: .72; }
+  .roman,.translation { display: block; margin-top: .25em; font-size: max(12px,.68em); line-height: 1.4; letter-spacing: 0; }
   .roman { opacity: .58; color: color-mix(in srgb,var(--song-roman,white) var(--line-strength),transparent); }
   .translation { color: var(--line-translation,var(--lyric-fill)); }
   @media (prefers-reduced-motion: no-preference) {

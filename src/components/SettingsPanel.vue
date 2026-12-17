@@ -77,6 +77,10 @@
   ] as const
   const BACKGROUND_KEYS: readonly ResettableSettingKey[] = [
     'dynamicBackground',
+    'backgroundStyle',
+    'flowSpeed',
+    'flowTexture',
+    'flowBrightness',
     'beatFlash',
     'beatAnalysisMode',
     'lioraStyle',
@@ -127,6 +131,7 @@
 
   /** 由 PlayerView 侧的 composable 决定的能力/状态,面板只读不管来源 */
   interface SettingsCapabilities {
+    flowUnavailable?: boolean
     portableDevice: boolean
     fullscreenActive: boolean
     fullscreenSupported: boolean
@@ -555,10 +560,60 @@
         <SettingToggleRow
           v-model="settings.dynamicBackground"
           label="动态封面背景"
-          description="开启时显示模糊封面，关闭后保留封面配色渐变"
+          description="关闭后仅保留封面配色渐变"
         />
-        <!-- 关掉封面背景后这两项没有作用对象,收起来而不是留一排拖不动结果的滑块 -->
         <Collapse :expanded="settings.dynamicBackground">
+          <div class="setting-row">
+            <span>
+              <strong>背景风格</strong>
+              <small v-if="settings.backgroundStyle === 'flow' && capabilities.flowUnavailable">
+                当前无法渲染流光，已使用经典封面
+              </small>
+            </span>
+            <div class="background-styles" role="group" aria-label="背景风格">
+              <button
+                v-for="style in ['flow', 'classic'] as const"
+                :key="style"
+                type="button"
+                :aria-pressed="settings.backgroundStyle === style"
+                @click="settings.backgroundStyle = style"
+              >
+                {{ style === 'flow' ? '流光' : '经典封面' }}
+              </button>
+            </div>
+          </div>
+          <Collapse
+            :expanded="
+              settings.dynamicBackground &&
+              settings.backgroundStyle === 'flow' &&
+              !capabilities.flowUnavailable
+            "
+          >
+            <SettingSlider
+              v-model="settings.flowSpeed"
+              label="流动速度"
+              :value-text="`×${settings.flowSpeed.toFixed(2)}`"
+              :min="0.25"
+              :max="2"
+              :step="0.05"
+            />
+            <SettingSlider
+              v-model="settings.flowTexture"
+              label="封面纹理"
+              :value-text="`${Math.round(settings.flowTexture * 100)}%`"
+              :min="0"
+              :max="1"
+              :step="0.05"
+            />
+            <SettingSlider
+              v-model="settings.flowBrightness"
+              label="背景亮度"
+              :value-text="`${Math.round(settings.flowBrightness * 100)}%`"
+              :min="0.5"
+              :max="1.5"
+              :step="0.05"
+            />
+          </Collapse>
           <SettingSlider
             v-model="settings.backgroundBlur"
             label="背景模糊"
@@ -580,7 +635,7 @@
           label="节奏闪光"
           :description="
             settings.dynamicBackground
-              ? '重音处背景更清晰，色彩和明暗随音乐起伏'
+              ? '重音处背景更清晰，局部光影随音乐起伏'
               : '主题色光晕随音乐起伏'
           "
         />
@@ -986,6 +1041,31 @@
   .window-setting-row:disabled {
     color: rgba(255, 255, 255, 0.22);
     cursor: default;
+  }
+  .background-styles {
+    display: flex;
+    flex-shrink: 0;
+    padding: 3px;
+    border-radius: 12px;
+    background: rgb(255 255 255 / 6%);
+    button {
+      min-height: 32px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.75rem;
+      cursor: pointer;
+      &[aria-pressed='true'] {
+        background: rgb(255 255 255 / 15%);
+        color: var(--text);
+      }
+      @media (pointer: coarse) {
+        min-height: 40px;
+      }
+    }
   }
   .value-button {
     padding: 7px 10px;

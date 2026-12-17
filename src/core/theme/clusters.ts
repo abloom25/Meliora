@@ -6,6 +6,9 @@ const MERGE_DISTANCE = 0.05
 
 export interface Swatch extends Lab {
   weight: number
+  /** 归一化的色块重心，保留封面构图。 */
+  x: number
+  y: number
   /** 4×4 区域占用位图，区分散布的底色和只出现在角落的小色块。 */
   regions: number
   center: number
@@ -18,13 +21,15 @@ export interface CoverColors {
 }
 
 function empty(): Swatch {
-  return { l: 0, a: 0, b: 0, weight: 0, center: 0, regions: 0 }
+  return { l: 0, a: 0, b: 0, weight: 0, x: 0, y: 0, center: 0, regions: 0 }
 }
 
 function add(sum: Swatch, sample: Swatch): void {
   sum.l += sample.l * sample.weight
   sum.a += sample.a * sample.weight
   sum.b += sample.b * sample.weight
+  sum.x += sample.x * sample.weight
+  sum.y += sample.y * sample.weight
   sum.center += sample.center * sample.weight
   sum.weight += sample.weight
   sum.regions |= sample.regions
@@ -34,6 +39,8 @@ function normalize(sum: Swatch): Swatch {
   sum.l /= sum.weight
   sum.a /= sum.weight
   sum.b /= sum.weight
+  sum.x /= sum.weight
+  sum.y /= sum.weight
   sum.center /= sum.weight
   return sum
 }
@@ -143,6 +150,8 @@ export function coverColors(
     const sample = {
       ...toLab(rgb),
       weight,
+      x,
+      y,
       center: 1 - 2 * ((x - 0.5) ** 2 + (y - 0.5) ** 2),
       regions: 1 << (Math.floor(y * 4) * 4 + Math.floor(x * 4)),
     }

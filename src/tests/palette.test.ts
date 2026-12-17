@@ -66,6 +66,17 @@ describe('cover palette', () => {
     expect(colors['--song-past']).toBe(textPalette(variants, 'balanced').highlight)
   })
 
+  it('uses the lead vocal tone for translations unless the listener picked a separate tone', () => {
+    const defaults = sanitizeTextColors('lyricColors')
+    expect(defaults.tones.translation).toBe(defaults.tones.lyric)
+    const custom = sanitizeTextColors('lyricColors', { tones: { lyric: 'highlight' } })
+    expect(custom.tones.translation).toBe('highlight')
+    const separate = sanitizeTextColors('lyricColors', {
+      tones: { lyric: 'highlight', translation: 'secondary' },
+    })
+    expect(separate.tones.translation).toBe('secondary')
+  })
+
   it('migrates the shared context without overwriting an individual preference', () => {
     const old = sanitizeTextColors('lyricColors', { tones: { context: 'secondary' } })
     expect(old.tones).toMatchObject({ past: 'secondary', upcoming: 'secondary' })

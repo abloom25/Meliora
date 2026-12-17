@@ -530,12 +530,40 @@ describe('SettingsPanel', () => {
     }
   })
 
+  it('preserves flow preferences when switching styles and resets them with the background', async () => {
+    const { wrapper, store } = mountPanel()
+    try {
+      await wrapper.findAll('[role="tab"]')[2]!.trigger('click')
+      const background = sectionByTitle(wrapper, '背景')!
+      const [flow, classic] = background.get('[aria-label="背景风格"]').findAll('button')
+      expect(flow!.attributes('aria-pressed')).toBe('true')
+      const speed = background
+        .findAll('.setting-group')
+        .find((group) => group.text().includes('流动速度'))!
+      await speed.get('[role="slider"]').trigger('keydown', { key: 'End' })
+      expect(store.settings.flowSpeed).toBe(2)
+      await classic!.trigger('click')
+      expect(store.settings.backgroundStyle).toBe('classic')
+      expect(speed.element.closest('[inert]')).not.toBeNull()
+      await flow!.trigger('click')
+      expect(store.settings.flowSpeed).toBe(2)
+      expect(speed.element.closest('[inert]')).toBeNull()
+      const reset = background.get('.section-reset')
+      await reset.trigger('click')
+      await reset.trigger('click')
+      expect(store.settings.flowSpeed).toBe(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('collapses the background sliders that have no effect once their master toggle is off', async () => {
     const { wrapper, store } = mountPanel()
     const background = sectionByTitle(wrapper, '背景')!
-    const [coverCollapse, beatCollapse] = background.findAll('.collapse-wrapper')
+    const [coverCollapse, flowCollapse, beatCollapse] = background.findAll('.collapse-wrapper')
 
     expect(coverCollapse!.classes()).toContain('expanded')
+    expect(flowCollapse!.classes()).toContain('expanded')
     expect(beatCollapse!.classes()).toContain('expanded')
 
     store.settings.dynamicBackground = false
@@ -543,6 +571,7 @@ describe('SettingsPanel', () => {
     await nextTick()
 
     expect(coverCollapse!.classes()).not.toContain('expanded')
+    expect(flowCollapse!.classes()).not.toContain('expanded')
     expect(beatCollapse!.classes()).not.toContain('expanded')
     // 收起后高度为 0 但节点还在,必须 inert 掉,否则 Tab 会停进看不见的滑块
     for (const body of background.findAll('.collapse-body')) {

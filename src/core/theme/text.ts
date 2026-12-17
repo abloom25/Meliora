@@ -26,7 +26,7 @@ const defaults: Record<TextRole, TextTone> = {
   upcoming: 'white',
   duet: 'secondary',
   harmony: 'highlight',
-  translation: 'secondary',
+  translation: 'primary',
   roman: 'highlight',
 }
 
@@ -43,8 +43,9 @@ export function sanitizeTextColors(
   const context = TEXT_TONES.find((tone) => tone === saved?.tones?.context)
   for (const role of TEXT_GROUPS[group]) {
     const legacy = role === 'past' || role === 'upcoming' ? context : undefined
+    const fallback = role === 'translation' ? tones.lyric : legacy
     tones[role] =
-      TEXT_TONES.find((tone) => tone === saved?.tones?.[role]) ?? legacy ?? defaults[role]
+      TEXT_TONES.find((tone) => tone === saved?.tones?.[role]) ?? fallback ?? defaults[role]
   }
   return { enabled: saved?.enabled === true, style: sanitizeThemeStyle(saved?.style), tones }
 }

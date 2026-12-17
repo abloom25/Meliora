@@ -8,6 +8,7 @@ import type { AudioBackend, AudioChannel } from '../core/audio/backend'
 import type { BeatPreloadTarget } from '../core/analysis/beat-timeline'
 import { LruCache } from '../core/util/lru-cache'
 import type { PlaybackResourcePressure } from '../core/playback/resource-budget'
+import { extractCoverAppearance } from '../platform/web/theme'
 
 export type { PreloadDirection }
 
@@ -53,9 +54,13 @@ function isCoverRecentlyPreloaded(url: string) {
 }
 
 /** 解码一张封面。默认走浏览器的 Image;桌面端可以换成自己的图片预热 */
-export type CoverDecoder = (url: string, signal?: AbortSignal) => Promise<void>
+export type CoverDecoder = (
+  url: string,
+  signal?: AbortSignal,
+  warmAppearance?: boolean,
+) => Promise<void>
 
-const decodeViaImage: CoverDecoder = (url, signal) =>
+const decodeViaImage: CoverDecoder = (url, signal, warmAppearance) =>
   new Promise<void>((resolve, reject) => {
     const image = new Image()
     let settled = false
@@ -64,8 +69,12 @@ const decodeViaImage: CoverDecoder = (url, signal) =>
       settled = true
       image.onload = image.onerror = null
       signal?.removeEventListener('abort', abort)
-      if (error) reject(error)
-      else resolve()
+      if (error) return reject(error)
+      // 即使取色未完成，封面解码也已经成功。当前曲目会复用同一个在途请求。
+      if (warmAppearance && image.naturalWidth > 0 && typeof Worker !== 'undefined') {
+        void extractCoverAppearance(image).catch(() => null)
+      }
+      resolve()
     }
     const abort = (): void => {
       image.removeAttribute('src')
@@ -94,7 +103,7 @@ export function setCoverDecoder(decoder: CoverDecoder | null): void {
   decodeCover = decoder ?? decodeViaImage
 }
 
-export function preloadCover(url?: string): Promise<void> {
+export function preloadCover(url?: string, warmAppearance = false): Promise<void> {
   if (!url) return Promise.resolve()
   if (isCoverRecentlyPreloaded(url)) return Promise.resolve()
 
@@ -115,7 +124,7 @@ export function preloadCover(url?: string): Promise<void> {
     }
     const timer = setTimeout(() => finish(false), PRELOAD_TIMEOUTS.COVER)
     try {
-      void decodeCover(url, controller.signal).then(
+      void decodeCover(url, controller.signal, warmAppearance).then(
         () => finish(true),
         () => finish(false),
       )
@@ -474,7 +483,12 @@ export function usePreloadPool(options: PreloadPoolOptions) {
     channel.load(track.audioUrl)
     refreshTargets()
     if (direction === 'next') {
-      void preloadCover(track.cover)
+      void preloadCover(
+        track.cover,
+        settings.value.dynamicBackground &&
+          settings.value.backgroundStyle === 'flow' &&
+          (options.resourcePressure?.value ?? 'normal') === 'normal',
+      )
     }
     startSlotLyrics(slot, track)
     return ready

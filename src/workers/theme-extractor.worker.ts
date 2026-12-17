@@ -3,14 +3,11 @@
  *
  * 协议：
  *   主线程 → Worker:  { id: number, imageBitmap: ImageBitmap }
- *   Worker → 主线程:  成功返回 theme（透明图为 null），读取失败省略 theme。
+ *   Worker → 主线程:  成功返回 appearance（透明图为 null），读取失败省略 appearance。
  */
 
-import {
-  extractThemeVariantsFromPixels,
-  THEME_SAMPLE_SIZE as SAMPLE_SIZE,
-  type ThemeVariants,
-} from '../core/theme/palette'
+import { THEME_SAMPLE_SIZE as SAMPLE_SIZE } from '../core/theme/palette'
+import { sampleCover, type CoverAppearance } from '../core/theme/flow-cover'
 
 interface RequestMessage {
   id: number
@@ -19,7 +16,7 @@ interface RequestMessage {
 
 export interface ThemeResponse {
   id: number
-  theme?: ThemeVariants | null
+  appearance?: CoverAppearance | null
 }
 
 // 复用 OffscreenCanvas 节省每次创建的开销
@@ -39,7 +36,7 @@ self.addEventListener('message', (event: MessageEvent<RequestMessage>) => {
       context.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE)
       context.drawImage(imageBitmap, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE)
       const pixels = context.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data
-      response.theme = extractThemeVariantsFromPixels(pixels, SAMPLE_SIZE, SAMPLE_SIZE)
+      response.appearance = sampleCover(pixels)
     }
   } catch {
     // 读到跨域图片后画布会一直不可读，下次请求重新创建。
@@ -48,5 +45,8 @@ self.addEventListener('message', (event: MessageEvent<RequestMessage>) => {
   } finally {
     imageBitmap.close()
   }
-  ;(self as unknown as Worker).postMessage(response)
+  ;(self as unknown as Worker).postMessage(
+    response,
+    response.appearance ? [response.appearance.flow.buffer] : [],
+  )
 })

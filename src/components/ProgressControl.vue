@@ -977,13 +977,13 @@
   .lyric-preview-translation {
     margin-top: 4px;
     overflow-wrap: anywhere;
-    color: color-mix(in srgb, var(--lyric-tone, white) 64%, transparent);
+    color: var(--preview-fill);
     font-size: 0.72rem;
     line-height: 1.32;
   }
 
   .lyric-preview-row.active .lyric-preview-translation {
-    color: color-mix(in srgb, var(--song-translation, white) 64%, transparent);
+    color: color-mix(in srgb, var(--song-translation, white) 92%, transparent);
   }
 
   .lyric-preview-enter-active,

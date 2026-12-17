@@ -250,6 +250,10 @@ export function extractThemeVariantsFromPixels(
 ): ThemeVariants | null {
   const cover = coverColors(pixels, width, height)
   if (!cover) return null
+  return themeFromCover(cover)
+}
+
+export function themeFromCover(cover: CoverColors): ThemeVariants {
   const base = cover.colors.reduce((largest, color) =>
     color.weight > largest.weight ? color : largest,
   )

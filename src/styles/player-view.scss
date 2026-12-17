@@ -134,7 +134,7 @@
   }
 }
 @media (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) {
-  .app-shell:not(.background-disabled) .background-overlay::after {
+  .app-shell:not(.background-disabled, .flow-ready) .background-overlay::after {
     animation: ambient-drift 26s ease-in-out infinite alternate;
     animation-play-state: paused;
   }
@@ -187,6 +187,39 @@
 }
 .background-disabled .background-overlay::after {
   opacity: 0.64;
+}
+// 流光的配色与歌词布局无关，仅在顶部和底部为控件保留渐变。
+.flow-ready .background-overlay {
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    rgb(0 0 0 / 16%),
+    transparent 18%,
+    transparent 68%,
+    rgb(0 0 0 / 38%)
+  );
+  &::before {
+    // 遮罩合成后按屏幕像素铺一层静态灰度噪声，避免低分辨率画布放大后重新出现色阶。
+    display: block;
+    background: url('./flow-grain.svg') repeat;
+    opacity: 0.023;
+  }
+  &::after {
+    display: none;
+  }
+}
+.flow-ready .lyrics-column {
+  --lyric-context-alpha: 0.42;
+  --lyric-unsung-alpha: 0.54;
+  --lyric-roman-alpha: 0.72;
+}
+@media (prefers-contrast: more) {
+  .flow-ready .background-overlay {
+    background-color: rgb(0 0 0 / 48%);
+    &::before {
+      display: none;
+    }
+  }
 }
 .topbar {
   position: fixed;

@@ -99,6 +99,10 @@ export interface PlayerSettings {
   tabCoordination: boolean
   syncTabPlayback: boolean
   dynamicBackground: boolean
+  backgroundStyle: 'flow' | 'classic'
+  flowSpeed: number
+  flowTexture: number
+  flowBrightness: number
   /** 按钮色板与分组偏好，独立于背景、歌词和进度条。 */
   themeStyle: ThemeStyle
   buttonColorEnabled: boolean

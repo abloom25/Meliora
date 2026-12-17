@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePlayerArtwork } from '../composables/usePlayerArtwork'
 import { useCoverCache } from '../composables/useCoverCache'
 import { usePlayerStore } from '../stores/player'
-import { extractThemeVariants } from '../platform/web/theme'
+import { extractCoverAppearance } from '../platform/web/theme'
 import { createThemeVariants, type ThemeVariants } from '../core/theme/palette'
 import type { Track } from '../core/types'
 
@@ -13,7 +13,7 @@ const themeActions = vi.hoisted(() => ({
   applyTheme: vi.fn(),
   resetTheme: vi.fn(),
 }))
-vi.mock('../platform/web/theme', () => ({ extractThemeVariants: vi.fn(async () => null) }))
+vi.mock('../platform/web/theme', () => ({ extractCoverAppearance: vi.fn(async () => null) }))
 vi.mock('../composables/useThemeAccent', async () => {
   const { ref } = await import('vue')
   return {
@@ -108,7 +108,7 @@ beforeEach(() => {
   pinia = createPinia()
   setActivePinia(pinia)
   useCoverCache().resetMainCover()
-  vi.mocked(extractThemeVariants).mockResolvedValue(null)
+  vi.mocked(extractCoverAppearance).mockResolvedValue(null)
 })
 
 afterEach(() => {
@@ -153,6 +153,11 @@ describe('player artwork readiness', () => {
   })
 
   it('reuses the decoded album cover and its theme as the next track starts', async () => {
+    const flow = new Uint8Array([1, 2, 3, 4])
+    vi.mocked(extractCoverAppearance).mockResolvedValueOnce({
+      theme: createThemeVariants({ r: 12, g: 34, b: 56 }),
+      flow,
+    })
     const current = ref<Track | null>({ ...track })
     const { wrapper, artwork } = mountArtwork(current)
     const image = await loadImage(wrapper)
@@ -162,8 +167,10 @@ describe('player artwork readiness', () => {
     expect(wrapper.get('img').element).toBe(image)
     expect(image.alt).toBe('Next song')
     expect(artwork.mainCoverReadyTrackId.value).toBe('second-track')
+    expect(artwork.flowTrackId.value).toBe('second-track')
+    expect(artwork.flowCover.value).toBe(flow)
     expect(image.decode).toHaveBeenCalledOnce()
-    expect(extractThemeVariants).toHaveBeenCalledOnce()
+    expect(extractCoverAppearance).toHaveBeenCalledOnce()
   })
 
   it('does not apply an earlier palette when a slow worker finishes after switching covers', async () => {
@@ -172,9 +179,11 @@ describe('player artwork readiness', () => {
       finish = resolve
     })
     const blue = createThemeVariants({ r: 20, g: 30, b: 180 })
-    vi.mocked(extractThemeVariants).mockReturnValueOnce(slow).mockResolvedValueOnce(blue)
+    vi.mocked(extractCoverAppearance)
+      .mockReturnValueOnce(slow.then((theme) => ({ theme, flow: new Uint8Array([1]) })))
+      .mockResolvedValueOnce({ theme: blue, flow: new Uint8Array([2]) })
     const current = ref<Track | null>({ ...track })
-    const { wrapper } = mountArtwork(current)
+    const { wrapper, artwork } = mountArtwork(current)
     await loadImage(wrapper)
     current.value = { ...track, id: 'blue', cover: '/blue.jpg' }
     await flushUpdates()
@@ -182,6 +191,8 @@ describe('player artwork readiness', () => {
     finish(createThemeVariants({ r: 255, g: 0, b: 0 }))
     await flushUpdates()
     expect(themeActions.applyTheme).toHaveBeenCalledExactlyOnceWith(blue)
+    expect(artwork.flowCover.value).toEqual(new Uint8Array([2]))
+    expect(artwork.flowTrackId.value).toBe('blue')
   })
 
   it('keeps the retained foreground visible after a layout hides and restores it without another load event', async () => {
@@ -206,10 +217,10 @@ describe('player artwork readiness', () => {
 
     expect(artwork.mainCoverReadyTrackId.value).toBe(track.id)
     expect(wrapper.classes()).toContain('loaded')
-    expect(extractThemeVariants).toHaveBeenCalledOnce()
+    expect(extractCoverAppearance).toHaveBeenCalledOnce()
     artwork.setMainCoverImage(wrapper.get('img').element)
     await flushUpdates()
-    expect(extractThemeVariants).toHaveBeenCalledOnce()
+    expect(extractCoverAppearance).toHaveBeenCalledOnce()
   })
 
   it('does not borrow readiness from a cached thumbnail before the foreground is loaded', async () => {
@@ -279,7 +290,7 @@ describe('player artwork readiness', () => {
 
     expect(artwork.mainCoverReadyTrackId.value).toBe(track.id)
     expect(themeActions.resetTheme).toHaveBeenCalledOnce()
-    expect(extractThemeVariants).not.toHaveBeenCalled()
+    expect(extractCoverAppearance).not.toHaveBeenCalled()
   })
 
   it('retries CORS once and only marks the successful replacement image ready', async () => {
@@ -295,7 +306,10 @@ describe('player artwork readiness', () => {
     expect(wrapper.get('img').element).not.toBe(original.element)
     expect(wrapper.get('img').attributes('crossorigin')).toBeUndefined()
     const recovered = createThemeVariants({ r: 40, g: 110, b: 55 })
-    vi.mocked(extractThemeVariants).mockResolvedValueOnce(recovered)
+    vi.mocked(extractCoverAppearance).mockResolvedValueOnce({
+      theme: recovered,
+      flow: new Uint8Array([3]),
+    })
     await loadImage(wrapper)
     expect(themeActions.applyTheme).toHaveBeenCalledExactlyOnceWith(recovered)
     expect(artwork.mainCoverReadyTrackId.value).toBe(track.id)
@@ -361,6 +375,6 @@ describe('player artwork readiness', () => {
     await pending
 
     expect(artwork.mainCoverReadyTrackId.value).toBeNull()
-    expect(extractThemeVariants).not.toHaveBeenCalled()
+    expect(extractCoverAppearance).not.toHaveBeenCalled()
   })
 })

@@ -47,6 +47,7 @@
   import { usePlayerLayoutMotion } from '../platform/web/usePlayerLayoutMotion'
   import { artworkFilters } from '../platform/web/artwork-background'
   import ArtworkBackground from '../components/ArtworkBackground.vue'
+  import FlowBackground from '../components/FlowBackground.vue'
   import LyricsPanel from '../components/LyricsPanel.vue'
   import Dropdown from '../components/Dropdown.vue'
   import PlayerControls from '../components/PlayerControls.vue'
@@ -113,6 +114,8 @@
   // 两种模糊度和饱和度只预绘制一次，逐帧按音乐强弱混合。
   const artworkBackgroundRef = ref<HTMLElement | null>(null)
   const backgroundOverlayRef = ref<HTMLElement | null>(null)
+  const flowRef = ref<InstanceType<typeof FlowBackground> | null>(null)
+  const flowReady = computed(() => Boolean(flowRef.value?.ready))
   // 队列小频谱 meter 由 TrackList 暴露,--spectrum-level-N 同样走 RAF 直写
   const trackListRef = ref<InstanceType<typeof TrackList> | null>(null)
 
@@ -230,6 +233,8 @@
     clearExcerpt,
     setBoundary,
     spectrumAvailable,
+    backgroundAudio,
+    resourcePressure,
     toggle,
     pause,
     seek,
@@ -256,7 +261,8 @@
     showNotice,
     debugEnabled,
     debugTab,
-    getBeatTargets: () => [artworkBackgroundRef.value, backgroundOverlayRef.value],
+    getBeatTargets: () =>
+      flowReady.value ? [] : [artworkBackgroundRef.value, backgroundOverlayRef.value],
     getSpectrumTargets: () => [trackListRef.value?.spectrumMeter],
   })
 
@@ -290,6 +296,9 @@
     markCoverFailed,
     mainCoverReadyTrackId,
     backgroundImage,
+    flowCover,
+    flowTrackId,
+    samplingFailed,
     mainCoverItems,
     setMainCoverImage,
     handleMainCoverLoaded,
@@ -465,6 +474,7 @@
     formatRemaining: formatSleepTimerRemaining,
   }))
   const settingsCapabilities = computed(() => ({
+    flowUnavailable: Boolean(flowRef.value?.unavailable) || samplingFailed.value,
     portableDevice: portableDevice.value,
     fullscreenActive: fullscreenActive.value,
     fullscreenSupported: fullscreenSupported.value,
@@ -655,7 +665,8 @@
     class="app-shell"
     :class="{
       'background-disabled': backgroundImage === 'none',
-      'background-moving': isPlaying && backgroundImage !== 'none',
+      'background-moving': isPlaying && backgroundImage !== 'none' && !flowReady,
+      'flow-ready': flowReady,
       'beat-disabled': !settings.beatFlash || settings.beatBrightness === 0,
       'chrome-hidden': chromeHidden && !lyricShareOpen,
       'drawer-open': listOpen || settingsOpen || debugOpen,
@@ -666,7 +677,7 @@
       'minimal-artwork-visible': minimalArtworkVisible,
       'minimal-metadata-visible': minimalMetadataVisible,
       'minimal-metadata-beside': minimalMetadataPlacement === 'beside',
-      'beat-active': isPlaying && settings.beatFlash && settings.beatBrightness > 0,
+      'beat-active': !flowReady && isPlaying && settings.beatFlash && settings.beatBrightness > 0,
       'css-theme-transition': cssTransitionSupported,
       'classic-buttons': !settings.buttonColorEnabled,
     }"
@@ -674,7 +685,7 @@
   >
     <Transition name="artwork-bg-swap">
       <div
-        v-if="backgroundImage !== 'none'"
+        v-if="backgroundImage !== 'none' && !flowReady"
         :key="backgroundImage"
         ref="artworkBackgroundRef"
         class="artwork-background"
@@ -687,6 +698,22 @@
         />
       </div>
     </Transition>
+    <FlowBackground
+      v-if="settings.backgroundStyle === 'flow' && backgroundImage !== 'none' && flowCover"
+      ref="flowRef"
+      :cover="flowCover"
+      :track-id="flowTrackId"
+      :playing="isPlaying"
+      :speed="settings.flowSpeed"
+      :texture="settings.flowTexture"
+      :brightness="settings.flowBrightness"
+      :blur="settings.backgroundBlur"
+      :saturation="settings.backgroundSaturation"
+      :intensity="settings.beatFlash ? settings.beatBrightness : 0"
+      :audio="backgroundAudio"
+      :pressure="resourcePressure"
+      :mix="store.activeMix"
+    />
     <div ref="backgroundOverlayRef" class="background-overlay" />
 
     <header class="topbar" @click="onTopbarClick">

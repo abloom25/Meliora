@@ -28,8 +28,44 @@ function setup(reply: (id: number) => ThemeResponse) {
 }
 
 describe('theme extraction', () => {
+  it('shares a single allowlisted relay request for a display-only QQ cover and caches the result', async () => {
+    const appearance = {
+      theme: createThemeVariants({ r: 120, g: 55, b: 32 }),
+      flow: new Uint8Array(8),
+    }
+    const { image, bitmap } = setup((id) => ({ id, appearance }))
+    const relay = new Image()
+    const createImage = vi.fn(function () {
+      return relay
+    })
+    vi.stubGlobal('Image', createImage)
+    image.src = 'https://y.gtimg.cn/music/photo_new/T002R300x300M000x.jpg'
+    const { extractCoverAppearance } = await import('../platform/web/theme')
+    const first = extractCoverAppearance(image)
+    const second = extractCoverAppearance(image)
+    expect(relay.getAttribute('src')).toBe(
+      '/__meliora-dev/cover?url=' + encodeURIComponent(image.src),
+    )
+    relay.dispatchEvent(new Event('load'))
+    expect(await first).toBe(appearance)
+    expect(await second).toBe(appearance)
+    expect(await extractCoverAppearance(image)).toBe(appearance)
+    expect(bitmap).toHaveBeenCalledOnce()
+    expect(createImage).toHaveBeenCalledOnce()
+  })
+
+  it('does not relay arbitrary external artwork after failed sampling', async () => {
+    const { image } = setup((id) => ({ id }))
+    image.src = 'https://example.com/music/photo_new/private.jpg'
+    const { extractCoverAppearance } = await import('../platform/web/theme')
+    const createImage = vi.fn()
+    vi.stubGlobal('Image', createImage)
+    expect(await extractCoverAppearance(image)).toBeNull()
+    expect(createImage).not.toHaveBeenCalled()
+  })
+
   it('shares in-flight work and caches a completed empty sample without resampling', async () => {
-    const { image, context, bitmap } = setup((id) => ({ id, theme: null }))
+    const { image, context, bitmap } = setup((id) => ({ id, appearance: null }))
     const { extractThemeVariants } = await import('../platform/web/theme')
     const both = await Promise.all([extractThemeVariants(image), extractThemeVariants(image)])
     expect(both).toEqual([null, null])
@@ -40,7 +76,8 @@ describe('theme extraction', () => {
 
   it('retries after both the worker and the main thread fail to read a cover', async () => {
     const theme = createThemeVariants({ r: 170, g: 75, b: 90 })
-    const { image, context, bitmap } = setup((id) => (id === 1 ? { id } : { id, theme }))
+    const appearance = { theme, flow: new Uint8Array(4) }
+    const { image, context, bitmap } = setup((id) => (id === 1 ? { id } : { id, appearance }))
     const { extractThemeVariants } = await import('../platform/web/theme')
     expect(await extractThemeVariants(image)).toBeNull()
     expect(await extractThemeVariants(image)).toEqual(theme)

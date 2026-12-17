@@ -1735,6 +1735,8 @@ export function useAudioPlayer(options: UseAudioPlayerOptions = {}) {
     clearExcerpt,
     setBoundary,
     beatLevel,
+    backgroundAudio: beatVisuals.signal,
+    resourcePressure: budget.pressure,
     listeningStats: listening.stats,
     clearListeningHistory: listening.clear,
     getPlaybackSeconds: () => playbackClock.read().timeSeconds,

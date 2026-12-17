@@ -1,16 +1,14 @@
 import { LruCache } from '../../core/util/lru-cache'
-import {
-  extractThemeVariantsFromPixels,
-  THEME_SAMPLE_SIZE as SAMPLE_SIZE,
-  type ThemeVariants,
-} from '../../core/theme/palette'
+import { THEME_SAMPLE_SIZE as SAMPLE_SIZE, type ThemeVariants } from '../../core/theme/palette'
+import { sampleCover, type CoverAppearance } from '../../core/theme/flow-cover'
 import type { ThemeResponse } from '../../workers/theme-extractor.worker'
+import { shareCoverFallbackUrl } from '../../../shared/share-cover'
 
 export type { ThemeVariants } from '../../core/theme/palette'
 export { createThemeVariants } from '../../core/theme/palette'
 
-const themeCache = new LruCache<string, ThemeVariants | null>(64)
-const themeInFlight = new Map<string, Promise<ThemeVariants | null>>()
+const themeCache = new LruCache<string, CoverAppearance | null>(64)
+const themeInFlight = new Map<string, Promise<CoverAppearance | null>>()
 const WORKER_TIMEOUT_MS = 1500
 // 图片既不 onload 也不 onerror(挂起)时的兜底,按失败路径处理
 const IMAGE_LOAD_TIMEOUT_MS = 4000
@@ -21,7 +19,7 @@ let workerCreationFailed = false
 let nextRequestId = 0
 const pendingRequests = new Map<
   number,
-  { resolve: (theme: ThemeResponse['theme']) => void; timer: number }
+  { resolve: (appearance: ThemeResponse['appearance']) => void; timer: number }
 >()
 
 function supportsWorker(): boolean {
@@ -44,12 +42,12 @@ function getWorker(): Worker | null {
       },
     )
     workerInstance.onmessage = (event: MessageEvent<ThemeResponse>) => {
-      const { id, theme } = event.data
+      const { id, appearance } = event.data
       const pending = pendingRequests.get(id)
       if (!pending) return
       window.clearTimeout(pending.timer)
       pendingRequests.delete(id)
-      pending.resolve(theme)
+      pending.resolve(appearance)
     }
     workerInstance.onerror = workerInstance.onmessageerror = () => {
       // 仅未能完成计算的请求需要在主线程重新采样。
@@ -69,7 +67,7 @@ function getWorker(): Worker | null {
   }
 }
 
-async function extractViaWorker(image: HTMLImageElement): Promise<ThemeResponse['theme']> {
+async function extractViaWorker(image: HTMLImageElement): Promise<ThemeResponse['appearance']> {
   const worker = getWorker()
   if (!worker) return undefined
   let bitmap: ImageBitmap
@@ -83,7 +81,7 @@ async function extractViaWorker(image: HTMLImageElement): Promise<ThemeResponse[
     return undefined
   }
   const id = ++nextRequestId
-  return new Promise<ThemeResponse['theme']>((resolve) => {
+  return new Promise<ThemeResponse['appearance']>((resolve) => {
     // 1.5s 超时兜底：Worker 卡住时回退到主线程
     const timer = window.setTimeout(() => {
       if (!pendingRequests.has(id)) return
@@ -102,7 +100,7 @@ async function extractViaWorker(image: HTMLImageElement): Promise<ThemeResponse[
   })
 }
 
-function extractOnMainThread(image: HTMLImageElement): ThemeResponse['theme'] {
+function extractOnMainThread(image: HTMLImageElement): ThemeResponse['appearance'] {
   const canvas = document.createElement('canvas')
   canvas.width = SAMPLE_SIZE
   canvas.height = SAMPLE_SIZE
@@ -112,20 +110,25 @@ function extractOnMainThread(image: HTMLImageElement): ThemeResponse['theme'] {
     context.imageSmoothingQuality = 'medium'
     context.drawImage(image, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE)
     const pixels = context.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data
-    return extractThemeVariantsFromPixels(pixels, SAMPLE_SIZE, SAMPLE_SIZE)
+    return sampleCover(pixels)
   } catch {
     return undefined
   }
 }
 
-/**
- * 从 <img> 元素提取主题色。
- * - 支持 Worker 的浏览器：通过 Worker 处理（主线程仅 createImageBitmap + postMessage）
- * - 不支持时：主线程同步采样（与改造前行为一致）
- *
- * 返回 Promise 是因为新增了异步路径；上层 await 即可。
- */
-export async function extractThemeVariants(image: HTMLImageElement): Promise<ThemeVariants | null> {
+async function readAppearance(image: HTMLImageElement): Promise<ThemeResponse['appearance']> {
+  const source = image.currentSrc || image.src
+  const result = await extractViaWorker(image)
+  if (result !== undefined) return result
+  // 异步处理期间可复用同一个 img，不能把新图的主线程采样缓存到旧地址。
+  if ((image.currentSrc || image.src) !== source) return undefined
+  return extractOnMainThread(image)
+}
+
+/** 前景、流光和预加载共用一份采样。读图失败不缓存，下一次加载同 URL 时仍可重试。 */
+export async function extractCoverAppearance(
+  image: HTMLImageElement,
+): Promise<CoverAppearance | null> {
   const cacheKey = image.currentSrc || image.src
   if (cacheKey) {
     const cached = themeCache.get(cacheKey)
@@ -135,13 +138,12 @@ export async function extractThemeVariants(image: HTMLImageElement): Promise<The
   }
 
   const pending = (async () => {
-    const result = await extractViaWorker(image)
-    // 异步处理期间可复用同一个 img，不能把新图的主线程采样缓存到旧地址。
-    if (result === undefined && (image.currentSrc || image.src) !== cacheKey) return null
-    const theme = result === undefined ? extractOnMainThread(image) : result
-    // 读图失败不写入缓存，下一次加载同 URL 时仍可重试。
-    if (cacheKey && theme !== undefined) themeCache.set(cacheKey, theme)
-    return theme ?? null
+    // QQ 音乐等 CDN 可显示图片但不允许画布取色。只复用歌词分享已有的白名单中转。
+    const relay = shareCoverFallbackUrl(cacheKey, import.meta.env.DEV)
+    let appearance = relay && !image.crossOrigin ? undefined : await readAppearance(image)
+    if (appearance === undefined && relay) appearance = (await loadAppearance(relay)) ?? undefined
+    if (cacheKey && appearance !== undefined) themeCache.set(cacheKey, appearance)
+    return appearance ?? null
   })()
 
   if (!cacheKey) return pending
@@ -154,27 +156,40 @@ export async function extractThemeVariants(image: HTMLImageElement): Promise<The
   }
 }
 
-export function loadThemeVariants(url: string): Promise<ThemeVariants | null> {
-  if (themeCache.has(url)) return Promise.resolve(themeCache.get(url) ?? null)
+export async function extractThemeVariants(image: HTMLImageElement): Promise<ThemeVariants | null> {
+  return (await extractCoverAppearance(image))?.theme ?? null
+}
+
+function loadAppearance(url: string): Promise<CoverAppearance | null> {
   return new Promise((resolve) => {
     const image = new Image()
     image.crossOrigin = 'anonymous'
     let settled = false
-    const finish = (theme: ThemeVariants | null) => {
+    const finish = (appearance: CoverAppearance | null) => {
       if (settled) return
       settled = true
       window.clearTimeout(timer)
-      if (theme) themeCache.set(url, theme)
-      resolve(theme)
+      image.onload = image.onerror = null
+      if (!appearance) image.removeAttribute('src')
+      resolve(appearance)
     }
     const timer = window.setTimeout(() => finish(null), IMAGE_LOAD_TIMEOUT_MS)
-    image.onload = async () => {
-      const theme = await extractThemeVariants(image)
-      finish(theme)
+    image.onload = () => {
+      void readAppearance(image).then(
+        (result) => finish(result ?? null),
+        () => finish(null),
+      )
     }
     image.onerror = () => {
       finish(null)
     }
     image.src = url
   })
+}
+
+export async function loadThemeVariants(url: string): Promise<ThemeVariants | null> {
+  if (themeCache.has(url)) return themeCache.get(url)?.theme ?? null
+  const appearance = await loadAppearance(url)
+  if (appearance) themeCache.set(url, appearance)
+  return appearance?.theme ?? null
 }

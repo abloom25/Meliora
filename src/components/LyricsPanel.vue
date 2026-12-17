@@ -1690,7 +1690,7 @@
     --lyric-fill: var(--lyric-tone, white);
     --lyric-idle: var(--lyric-tone, white);
     --lyric-unsung: var(--song-upcoming, white);
-    --lyric-mask-idle: 0.36;
+    --lyric-mask-idle: var(--lyric-unsung-alpha, 0.36);
     /* 扫光前沿的柔化宽度,硬边会显得像进度条而不是"唱到这里" */
     --lyric-edge: 0.55em;
 
@@ -1702,7 +1702,7 @@
     border: 0;
     background: none;
     // 静息亮度只由这一层控制，避免文字 alpha 与行 opacity 相乘后过暗。
-    opacity: calc(0.3 - var(--line-distance) * 0.025);
+    opacity: calc(var(--lyric-context-alpha, 0.3) - var(--line-distance) * 0.025);
     filter: blur(calc(0.35px + var(--line-distance) * 0.78px));
     font-family: inherit;
     font-size: inherit;
@@ -1764,9 +1764,16 @@
       opacity: 0.56;
     }
 
-    &.active {
-      --lyric-idle: color-mix(in srgb, var(--lyric-unsung) 36%, transparent);
+    &.active,
+    &[data-lyric-layered] {
+      --lyric-idle: color-mix(
+        in srgb,
+        var(--lyric-unsung) calc(var(--lyric-mask-idle) * 100%),
+        transparent
+      );
+    }
 
+    &.active {
       opacity: 1;
       filter: blur(0);
       text-shadow:
@@ -2006,18 +2013,17 @@
     font-size: 0.56em;
     font-weight: 560;
     letter-spacing: 0;
-    opacity: 0.6;
+    opacity: var(--lyric-roman-alpha, 0.6);
   }
 
   .lyric-translation {
-    // 和原文共用行色与明暗衰减，仅高亮时切换到独立的翻译色。
+    // 与原文共用行透明度，字号和字重区分译文。
     transition: color calc(560ms * var(--lyric-tempo, 1)) cubic-bezier(0.22, 1, 0.36, 1);
     margin-top: 0.18em;
     font-size: 0.72em;
     font-weight: 590;
     line-height: 1.26;
     letter-spacing: -0.02em;
-    opacity: 0.76;
   }
 
   .lyric-line.active .lyric-translation {
@@ -2095,16 +2101,13 @@
     transform-origin: right top;
   }
 
-  .lyric-line.background .lyric-original {
+  .lyric-line.background .lyric-original,
+  .lyric-line.background .lyric-translation {
     opacity: var(--lyric-harmony);
   }
 
   .lyric-line.background .lyric-roman {
-    opacity: calc(0.6 * var(--lyric-harmony));
-  }
-
-  .lyric-line.background .lyric-translation {
-    opacity: calc(0.76 * var(--lyric-harmony));
+    opacity: calc(var(--lyric-roman-alpha, 0.6) * var(--lyric-harmony));
   }
 
   .lyric-line.background.harmony-hidden {
@@ -2126,8 +2129,6 @@
   }
 
   .lyric-line[data-lyric-layered] {
-    --lyric-idle: color-mix(in srgb, var(--lyric-unsung) 36%, transparent);
-
     // Keep mask contrast fixed while opacity handles entering/leaving the active state.
     transition-property: --lyric-fill, opacity, filter, text-shadow;
 
