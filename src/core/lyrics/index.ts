@@ -66,6 +66,7 @@ export {
   isLyricHarmonyOpen,
   isLyricLineCompleted,
   layoutLyricLines,
+  lyricApproach,
   lyricFocusOffset,
   lyricTempoScale,
   nextPrimaryTime,

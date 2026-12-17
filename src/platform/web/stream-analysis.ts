@@ -60,6 +60,14 @@ export function prepareWorkerStream(
     mix: !!deps.onMixSilence,
   }
   let timeline = deps.checkpoint?.timeline ?? createBeatTimelineBuffer(duration)
+  // Liora 需要先读入一段伴奏。派发时就公布目标区间，完成度仍只取正式结果。
+  const targetSeconds = Math.min(duration, range.targetTick / TIMELINE_HZ)
+  const verifiedFraction = () => beatRangesDuration(timeline.completedRanges ?? []) / duration
+  if (range.targetTick > range.firstTick)
+    progress(verifiedFraction(), {
+      startSeconds: range.firstTick / TIMELINE_HZ,
+      endSeconds: targetSeconds,
+    })
   let preview: BeatTimeline | undefined
   let firstOutputMs: number | undefined
   let mix = deps.checkpoint?.mixSilence
@@ -123,10 +131,9 @@ export function prepareWorkerStream(
         publishCheckpoint()
         deps.onPartial?.(timeline)
         const end = (message.first + message.values.length / 5 - 1) / TIMELINE_HZ
-        const next = Math.min(range.targetTick / TIMELINE_HZ, duration)
         progress(
-          beatRangesDuration(timeline.completedRanges ?? []) / duration,
-          end < next ? { startSeconds: end, endSeconds: next } : undefined,
+          verifiedFraction(),
+          end < targetSeconds ? { startSeconds: end, endSeconds: targetSeconds } : undefined,
         )
       }
       return
@@ -164,5 +171,16 @@ export function prepareWorkerStream(
     if (seeking || Math.abs(next - previous) > maxJump) pause()
     previous = next
   }
-  return { request, receive, prioritize, pause }
+  return {
+    request,
+    receive,
+    prioritize,
+    pause,
+    get ending() {
+      return ending
+    },
+    finishYield() {
+      complete(timeline, false)
+    },
+  }
 }

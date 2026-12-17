@@ -4,6 +4,9 @@
 // 那些是"这个部署怎么配"的事,后端和构建脚本也要用;核心层只认"在放什么"。
 
 import type { LioraStyle } from './analysis/liora'
+import type { ThemeStyle } from './theme/palette'
+import type { ButtonColors } from './theme/buttons'
+import type { TextColors } from './theme/text'
 
 export type PlayMode = 'sequence' | 'loop' | 'single' | 'shuffle'
 export type SleepBoundary = 'track' | 'album'
@@ -96,6 +99,15 @@ export interface PlayerSettings {
   tabCoordination: boolean
   syncTabPlayback: boolean
   dynamicBackground: boolean
+  /** 按钮色板与分组偏好，独立于背景、歌词和进度条。 */
+  themeStyle: ThemeStyle
+  buttonColorEnabled: boolean
+  buttonColors: ButtonColors
+  metadataColors: TextColors
+  lyricColors: TextColors
+  /** 关闭进度条配色时保留上次选中的方案。 */
+  progressColorEnabled: boolean
+  progressStyle: ThemeStyle
   /** 背景随节奏闪光(与动态封面背景独立) */
   beatFlash: boolean
   /** 默认基础模式；增强模型由用户手动下载并启用，均在播放后预构建。 */

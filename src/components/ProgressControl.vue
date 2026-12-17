@@ -8,8 +8,10 @@
     createLyricWaitingTimeline,
     harmonyParentsOf,
     isLyricHarmonyOpen,
+    isLyricLineCompleted,
   } from '../core/lyrics'
   import type { LyricsSnapshot } from '../core/types'
+  import { lyricLineColor, type TextColorVariables } from '../core/theme/text'
   import { listenMediaQuery } from '../platform/web/media-query'
   import LyricsWaitingIndicator from './LyricsWaitingIndicator.vue'
 
@@ -24,6 +26,8 @@
   /** 气泡里的一行。对唱的第二声部靠右,背景和声更小更淡地附在主句下方 */
   interface PreviewRow {
     index: number
+    highlighted: boolean
+    color: string
     text: string
     roman?: string
     translation?: string
@@ -37,11 +41,13 @@
       variant?: 'page' | 'progress'
       onSeek: (time: number) => void
       lyricPreview?: LyricsSnapshot | null
+      textColors?: TextColorVariables
       previewEnabled?: boolean
     }>(),
     {
       variant: 'page',
       lyricPreview: null,
+      textColors: undefined,
       previewEnabled: true,
     },
   )
@@ -73,8 +79,17 @@
     clientY: number
     pointerType: string
   } | null>(null)
+  // 拖动中即使音频元数据更新，指针、裁剪边界和时间标签也共用按下时的时长。
+  const dragLockedDuration = ref<number | null>(null)
+  const displayDuration = computed(() => {
+    const total = dragLockedDuration.value ?? duration.value
+    return Number.isFinite(total) && total > 0 ? total : 0
+  })
   const displayTime = computed(() => draftTime.value ?? currentTime.value)
-  const progress = computed(() => (duration.value ? (displayTime.value / duration.value) * 100 : 0))
+  const progress = computed(() => {
+    if (!displayDuration.value || !Number.isFinite(displayTime.value)) return 0
+    return Math.max(0, Math.min(100, (displayTime.value / displayDuration.value) * 100))
+  })
   const visibleMix = computed(() => (draftTime.value === null ? activeMix.value : null))
   const mixDescription = computed(() =>
     activeMix.value
@@ -118,8 +133,11 @@
       .sort((left, right) => left - right)
       .map((index) => {
         const line = previewLines.value[index]!
+        const highlighted = scene.highlighted.includes(index)
         return {
           index,
+          highlighted,
+          color: lyricLineColor(line, highlighted, isLyricLineCompleted(line, index, time, scene)),
           text: line.text,
           roman: line.roman,
           translation: line.translation,
@@ -172,9 +190,6 @@
   )
   let progressDragTarget: HTMLElement | null = null
   let progressDragPointerId: number | null = null
-  // 拖动开始时锁定的时长:拖动全程用它换算指针位置,
-  // 避免拖动中切歌导致松手时按新时长 seek 到错误位置
-  let dragLockedDuration: number | null = null
   let lastPreviewTime: number | null = null
   let previewTrackRect: DOMRect | null = null
   let previewFrame = 0
@@ -198,8 +213,7 @@
   }
 
   function formatRemaining() {
-    if (!Number.isFinite(duration.value) || duration.value <= 0) return '-0:00'
-    return `-${formatTime(Math.max(0, duration.value - displayTime.value))}`
+    return `-${formatTime(Math.max(0, displayDuration.value - displayTime.value))}`
   }
 
   function getProgressTime(
@@ -207,12 +221,9 @@
     clientX: number,
     rect = track.getBoundingClientRect(),
   ): number | null {
-    const effectiveDuration =
-      draftTime.value !== null && dragLockedDuration !== null ? dragLockedDuration : duration.value
-    if (!Number.isFinite(effectiveDuration) || effectiveDuration <= 0) return null
-    if (rect.width <= 0) return null
+    if (!displayDuration.value || rect.width <= 0) return null
     const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
-    return ratio * effectiveDuration
+    return ratio * displayDuration.value
   }
 
   function releaseProgressPointerCapture() {
@@ -237,7 +248,7 @@
     if (draftTime.value === null) return
     const committedTime = nextTime ?? draftTime.value
     draftTime.value = null
-    dragLockedDuration = null
+    dragLockedDuration.value = null
     releaseProgressPointerCapture()
     removeGlobalProgressListeners()
     if (options.seek) props.onSeek(committedTime)
@@ -265,7 +276,7 @@
     const nextTime = getProgressTime(track, event.clientX)
     if (nextTime === null) return
     draftTime.value = nextTime
-    dragLockedDuration = duration.value
+    dragLockedDuration.value = displayDuration.value
     progressDragTarget = track
     progressDragPointerId = event.pointerId
     track.setPointerCapture?.(event.pointerId)
@@ -578,16 +589,19 @@
     <span v-if="variant === 'progress'" class="time elapsed">{{ formatTime(displayTime) }}</span>
     <div
       class="range progress"
-      :class="{ 'is-dragging': draftTime !== null, 'is-mixing': visibleMix }"
+      :class="{
+        'is-dragging': draftTime !== null,
+        'is-mixing': visibleMix && !settings.progressColorEnabled,
+      }"
       role="slider"
       tabindex="0"
       aria-label="播放进度"
       :aria-description="mixDescription"
       :title="mixDescription"
       aria-valuemin="0"
-      :aria-valuemax="Math.round(duration || 0)"
+      :aria-valuemax="Math.round(displayDuration)"
       :aria-valuenow="Math.round(displayTime)"
-      :aria-valuetext="`${formatTime(displayTime)} / ${formatTime(duration || 0)}`"
+      :aria-valuetext="`${formatTime(displayTime)} / ${formatTime(displayDuration)}`"
       :style="{ '--range-progress': `${progress}%` }"
       @pointerdown="beginProgressDrag"
       @pointerenter="scheduleLyricPreview"
@@ -624,7 +638,7 @@
         ref="previewBubble"
         class="lyric-preview-bubble"
         :class="[`scroll-${previewScrollDirection}`, { held: previewHeld }]"
-        :style="previewStyle"
+        :style="[textColors, previewStyle]"
         aria-hidden="true"
       >
         <div class="lyric-preview-content">
@@ -649,7 +663,12 @@
                 v-for="row in previewRows"
                 :key="row.index"
                 class="lyric-preview-row"
-                :class="{ secondary: row.secondary, harmony: row.background }"
+                :style="{ '--lyric-tone': row.color }"
+                :class="{
+                  active: row.highlighted,
+                  secondary: row.secondary,
+                  harmony: row.background,
+                }"
               >
                 <strong>
                   <template v-if="row.words">
@@ -686,7 +705,7 @@
     width: 100%;
     flex-direction: column;
     gap: 3px;
-    color: var(--text-subtle);
+    color: color-mix(in srgb, var(--song-time, white) 43%, transparent);
     font-size: 0.65rem;
     font-variant-numeric: tabular-nums;
   }
@@ -699,7 +718,7 @@
   }
 
   .time {
-    color: rgba(255, 255, 255, 0.58);
+    color: color-mix(in srgb, var(--song-time, white) 58%, transparent);
     font-size: 0.82rem;
     font-weight: 580;
     line-height: 1;
@@ -765,16 +784,17 @@
     &.is-mixing .progress-fill {
       background: var(--accent);
     }
-
     .progress-fill {
       position: absolute;
-      top: -1px;
-      bottom: -1px;
-      left: 0;
-      width: var(--range-progress);
-      transition: background-color 180ms ease;
-      border-radius: 0;
-      background: rgba(255, 255, 255, 0.56);
+      // 始终以整条轨道为渐变坐标，播放和拖动只移动裁剪边界。
+      inset: -1px 0;
+      clip-path: inset(0 calc(100% - var(--range-progress)) 0 0);
+      background: linear-gradient(
+        90deg,
+        var(--progress-start),
+        var(--progress-middle),
+        var(--progress-end)
+      );
     }
   }
 
@@ -788,12 +808,16 @@
     .range .mix-tail {
       background: rgba(255, 255, 255, 0.56);
     }
-    .range .progress-fill {
-      transition: none;
+  }
+
+  @media (prefers-contrast: more) {
+    .range .range-track .progress-fill {
+      background: #fff;
     }
   }
 
   .lyric-preview-bubble {
+    --preview-idle: color-mix(in srgb, var(--song-upcoming, white) 42%, transparent);
     position: fixed;
     top: 0;
     left: 0;
@@ -808,7 +832,7 @@
     box-shadow:
       0 12px 38px rgba(0, 0, 0, 0.28),
       inset 0 1px rgba(255, 255, 255, 0.08);
-    color: rgba(255, 255, 255, 0.92);
+    color: color-mix(in srgb, var(--song-lyric, white) 92%, transparent);
     pointer-events: none;
     transform: translate(-50%, -100%);
     transition:
@@ -859,6 +883,10 @@
   }
 
   /* 同一时刻的多行(对唱双声部 + 背景和声)依次排开,间距比行内的译文更松 */
+  .lyric-preview-row {
+    --preview-fill: color-mix(in srgb, var(--lyric-tone, white) 92%, transparent);
+    color: var(--preview-fill);
+  }
   .lyric-preview-row + .lyric-preview-row {
     margin-top: 7px;
   }
@@ -886,18 +914,17 @@
     --lyric-word-fill: 1;
     --lyric-word-edge: 0;
 
-    color: rgba(255, 255, 255, 0.92);
+    color: var(--preview-fill);
   }
 
   @supports (background-clip: text) or (-webkit-background-clip: text) {
     .lyric-preview-word {
       background-image: linear-gradient(
         90deg,
-        rgba(255, 255, 255, 0.92) 0%,
-        rgba(255, 255, 255, 0.92) calc(var(--lyric-word-fill) * 100%),
-        rgba(255, 255, 255, 0.42)
-          calc(var(--lyric-word-fill) * 100% + 0.5em * var(--lyric-word-edge)),
-        rgba(255, 255, 255, 0.42) 100%
+        var(--preview-fill) 0%,
+        var(--preview-fill) calc(var(--lyric-word-fill) * 100%),
+        var(--preview-idle) calc(var(--lyric-word-fill) * 100% + 0.5em * var(--lyric-word-edge)),
+        var(--preview-idle) 100%
       );
       color: transparent;
       -webkit-background-clip: text;
@@ -913,7 +940,7 @@
   .lyric-preview-roman {
     margin-top: 3px;
     overflow-wrap: anywhere;
-    color: rgba(255, 255, 255, 0.5);
+    color: color-mix(in srgb, var(--song-roman, white) 50%, transparent);
     font-size: 0.66rem;
     line-height: 1.3;
   }
@@ -935,7 +962,7 @@
   .lyric-preview-time {
     grid-area: time;
     margin-bottom: 5px;
-    color: rgba(255, 255, 255, 0.52);
+    color: color-mix(in srgb, var(--song-time, white) 52%, transparent);
     font-size: 0.66rem;
     font-variant-numeric: tabular-nums;
     font-weight: 650;
@@ -950,9 +977,13 @@
   .lyric-preview-translation {
     margin-top: 4px;
     overflow-wrap: anywhere;
-    color: rgba(255, 255, 255, 0.64);
+    color: color-mix(in srgb, var(--lyric-tone, white) 64%, transparent);
     font-size: 0.72rem;
     line-height: 1.32;
+  }
+
+  .lyric-preview-row.active .lyric-preview-translation {
+    color: color-mix(in srgb, var(--song-translation, white) 64%, transparent);
   }
 
   .lyric-preview-enter-active,

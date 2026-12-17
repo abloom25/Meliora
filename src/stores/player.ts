@@ -8,6 +8,9 @@ import type { ActiveMix } from '../core/audio/smart-mix'
 import { normalizeTrackId } from '../core/library/track-id'
 import { sanitizeBeatFlashRate } from '../core/analysis/beat-envelope'
 import { DEFAULT_LIORA_STYLE, sanitizeLioraStyle } from '../core/analysis/liora'
+import { DEFAULT_THEME_STYLE, sanitizeThemeStyle } from '../core/theme/palette'
+import { sanitizeTextColors } from '../core/theme/text'
+import { sanitizeButtonColors } from '../core/theme/buttons'
 import {
   PLAYBACK_SESSION_KEY,
   canResumePlayback,
@@ -36,6 +39,13 @@ const defaultSettings: PlayerSettings = {
   tabCoordination: true,
   syncTabPlayback: false,
   dynamicBackground: true,
+  themeStyle: DEFAULT_THEME_STYLE,
+  buttonColorEnabled: false,
+  buttonColors: sanitizeButtonColors(),
+  metadataColors: sanitizeTextColors('metadataColors'),
+  lyricColors: sanitizeTextColors('lyricColors'),
+  progressColorEnabled: false,
+  progressStyle: DEFAULT_THEME_STYLE,
   beatFlash: true,
   beatAnalysisMode: 'basic',
   lioraStyle: DEFAULT_LIORA_STYLE,
@@ -80,6 +90,19 @@ export function migrateSettings(saved: SavedPlayerSettings): PlayerSettings {
     tabCoordination: sanitizeBoolean(input.tabCoordination, defaultSettings.tabCoordination),
     syncTabPlayback: sanitizeBoolean(input.syncTabPlayback, defaultSettings.syncTabPlayback),
     dynamicBackground: sanitizeBoolean(input.dynamicBackground, defaultSettings.dynamicBackground),
+    themeStyle: sanitizeThemeStyle(input.themeStyle),
+    buttonColorEnabled: sanitizeBoolean(
+      input.buttonColorEnabled,
+      defaultSettings.buttonColorEnabled,
+    ),
+    buttonColors: sanitizeButtonColors(input.buttonColors),
+    metadataColors: sanitizeTextColors('metadataColors', input.metadataColors),
+    lyricColors: sanitizeTextColors('lyricColors', input.lyricColors),
+    progressColorEnabled: sanitizeBoolean(
+      input.progressColorEnabled,
+      defaultSettings.progressColorEnabled,
+    ),
+    progressStyle: sanitizeThemeStyle(input.progressStyle),
     beatFlash: sanitizeBoolean(input.beatFlash, defaultSettings.beatFlash),
     beatAnalysisMode: sanitizeBeatAnalysisMode(input.beatAnalysisMode),
     lioraStyle: sanitizeLioraStyle(input.lioraStyle),

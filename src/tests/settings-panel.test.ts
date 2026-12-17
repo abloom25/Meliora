@@ -7,6 +7,7 @@ import SettingsPanel from '../components/SettingsPanel.vue'
 import type { BeatBuildStatus, BeatPreloadStatus } from '../core/analysis/beat-timeline'
 import type { Track } from '../core/types'
 import { usePlayerStore } from '../stores/player'
+import { createThemeVariants } from '../core/theme/palette'
 
 const modelActions = vi.hoisted(() => ({
   initialize: vi.fn(async () => {}),
@@ -87,7 +88,7 @@ describe('SettingsPanel', () => {
     try {
       const tabs = wrapper.findAll('[role="tab"]')
       const visiblePanel = () => wrapper.get('[role="tabpanel"][aria-hidden="false"]')
-      expect(tabs.map((tab) => tab.text())).toEqual(['播放', '歌词', '外观', '更多'])
+      expect(tabs.map((tab) => tab.text())).toEqual(['播放', '歌词', '外观', '配色', '更多'])
       expect(visiblePanel().text()).toContain('智能混音')
       expect(visiblePanel().text()).not.toContain('缓存管理')
       await tabs[0]!.trigger('keydown', { key: 'ArrowRight' })
@@ -95,9 +96,14 @@ describe('SettingsPanel', () => {
       expect(visiblePanel().text()).toContain('歌词缩放')
       await tabs[1]!.trigger('keydown', { key: 'End' })
       expect(visiblePanel().text()).toContain('缓存管理')
-      expect(tabs[3]!.attributes('tabindex')).toBe('0')
+      expect(tabs[4]!.attributes('tabindex')).toBe('0')
       await tabs[2]!.trigger('click')
       expect(visiblePanel().text()).toContain('动态封面背景')
+      expect(visiblePanel().text()).not.toContain('按钮配色')
+      await tabs[3]!.trigger('click')
+      expect(visiblePanel().text()).toContain('按钮配色')
+      expect(visiblePanel().text()).toContain('进度条配色')
+      expect(visiblePanel().text()).not.toContain('动态封面背景')
     } finally {
       wrapper.unmount()
     }
@@ -403,6 +409,127 @@ describe('SettingsPanel', () => {
     wrapper.unmount()
   })
 
+  it('allows independent hover choices and resets only the button palette', async () => {
+    const { wrapper, store } = mountPanel()
+    try {
+      const variants = createThemeVariants({ r: 54, g: 40, b: 155 })
+      store.settings.dynamicBackground = false
+      store.settings.beatFlash = false
+      await wrapper.setProps({ themeVariants: variants })
+      await wrapper.findAll('[role="tab"]')[3]!.trigger('click')
+      const section = sectionByTitle(wrapper, '按钮配色')!
+      const toggle = section.get<HTMLInputElement>('input[aria-label="自定义按钮颜色"]')
+      expect(toggle.element.checked).toBe(false)
+      await toggle.setValue(true)
+      const group = section.get('[aria-label="按钮色板"]')
+      expect(group.element.closest('[inert]')).toBeNull()
+      expect(group.findAll('button').map((button) => button.text())).toEqual([
+        '单色',
+        '自然',
+        '柔和',
+        '均衡',
+        '多彩',
+        '撞色',
+      ])
+      expect(group.findAll('.theme-preview')).toHaveLength(6)
+      expect(group.get('[aria-pressed="true"]').text()).toBe('均衡')
+      await group.get('[aria-pressed="true"]').trigger('keydown', { key: 'ArrowRight' })
+      expect(store.settings.themeStyle).toBe('colorful')
+      expect(group.get('[aria-pressed="true"]').text()).toBe('多彩')
+      await group.get('[aria-pressed="true"]').trigger('keydown', { key: 'ArrowRight' })
+      expect(store.settings.themeStyle).toBe('contrast')
+      expect(group.get('[aria-pressed="true"]').text()).toBe('撞色')
+      expect(store.settings.dynamicBackground).toBe(false)
+      await section.get('[aria-label="调整播放控制配色"]').trigger('click')
+      const hover = section.get('[aria-label="播放控制悬停颜色"]')
+      await hover.findAll('button')[1]!.trigger('click')
+      expect(store.settings.buttonColors.transport).toEqual({ normal: 'auto', hover: 'white' })
+      expect(store.settings.buttonColors.actions.hover).toBe('auto')
+      store.settings.progressStyle = 'soft'
+      await section.get('.section-reset').trigger('click')
+      await section.get('.section-reset').trigger('click')
+      expect(store.settings.themeStyle).toBe('balanced')
+      expect(store.settings.buttonColors.transport.hover).toBe('auto')
+      expect(store.settings.buttonColorEnabled).toBe(false)
+      expect(store.settings.progressStyle).toBe('soft')
+      expect(store.settings.dynamicBackground).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('separates song information and lyric choices and restores classic defaults independently', async () => {
+    const { wrapper, store } = mountPanel()
+    try {
+      await wrapper.findAll('[role="tab"]')[3]!.trigger('click')
+      const info = sectionByTitle(wrapper, '歌曲信息配色')!
+      const lyrics = sectionByTitle(wrapper, '歌词配色')!
+      const metadata = info.get<HTMLInputElement>('input[aria-label="自定义歌曲信息颜色"]')
+      const lyric = lyrics.get<HTMLInputElement>('input[aria-label="自定义歌词颜色"]')
+      expect(metadata.element.checked).toBe(false)
+      expect(lyric.element.checked).toBe(false)
+      await metadata.setValue(true)
+      await info.get('[aria-label="歌名颜色"]').findAll('button')[3]!.trigger('click')
+      expect(store.settings.metadataColors.tones.title).toBe('highlight')
+      expect(store.settings.lyricColors.enabled).toBe(false)
+      await lyric.setValue(true)
+      await lyrics.get('[aria-label="当前行颜色"]').findAll('button')[2]!.trigger('click')
+      await lyrics.get('[aria-label="已唱行颜色"]').findAll('button')[1]!.trigger('click')
+      await lyrics.get('[aria-label="未唱行颜色"]').findAll('button')[3]!.trigger('click')
+      await lyrics.get('[aria-label="对唱颜色"]').findAll('button')[0]!.trigger('click')
+      await lyrics.get('[aria-label="副歌词颜色"]').findAll('button')[2]!.trigger('click')
+      await lyric.setValue(false)
+      await lyric.setValue(true)
+      expect(store.settings.lyricColors.tones).toMatchObject({
+        past: 'primary',
+        lyric: 'secondary',
+        upcoming: 'highlight',
+        duet: 'white',
+        harmony: 'secondary',
+      })
+      await info.get('.section-reset').trigger('click')
+      await info.get('.section-reset').trigger('click')
+      expect(store.settings.metadataColors.enabled).toBe(false)
+      expect(store.settings.lyricColors.enabled).toBe(true)
+      expect(store.settings.lyricColors.tones.lyric).toBe('secondary')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('remembers the progress palette when turned off and isolates background resets', async () => {
+    const { wrapper, store } = mountPanel()
+    try {
+      await wrapper.findAll('[role="tab"]')[3]!.trigger('click')
+      const progress = sectionByTitle(wrapper, '进度条配色')!
+      const toggle = progress.get<HTMLInputElement>('input[aria-label="彩色进度条"]')
+      const group = progress.get('[aria-label="进度条色板"]')
+      expect(toggle.element.checked).toBe(false)
+      expect(group.element.closest('[inert]')).not.toBeNull()
+      await toggle.setValue(true)
+      expect(group.element.closest('[inert]')).toBeNull()
+      await group.findAll('button')[4]!.trigger('click')
+      await toggle.setValue(false)
+      expect(store.settings.progressStyle).toBe('colorful')
+      await toggle.setValue(true)
+      expect(group.get('[aria-pressed="true"]').text()).toBe('多彩')
+      store.settings.themeStyle = 'mono'
+      const reset = sectionByTitle(wrapper, '背景')!.get('.section-reset')
+      await reset.trigger('click')
+      await reset.trigger('click')
+      expect(store.settings.progressColorEnabled).toBe(true)
+      expect(store.settings.progressStyle).toBe('colorful')
+      const resetProgress = progress.get('.section-reset')
+      await resetProgress.trigger('click')
+      await resetProgress.trigger('click')
+      expect(store.settings.progressColorEnabled).toBe(false)
+      expect(store.settings.progressStyle).toBe('balanced')
+      expect(store.settings.themeStyle).toBe('mono')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('collapses the background sliders that have no effect once their master toggle is off', async () => {
     const { wrapper, store } = mountPanel()
     const background = sectionByTitle(wrapper, '背景')!
@@ -575,6 +702,31 @@ describe('SettingsPanel', () => {
     expect(analysis.get('.beat-analysis-feedback').attributes('aria-busy')).toBe('true')
     expect(analysis.find('.beat-analysis-action').exists()).toBe(false)
     expect(store.settings.beatAnalysisMode).toBe('basic')
+  })
+
+  it('reports usable basic previews separately from the first verified Liora interval', async () => {
+    modelStatus.value = { phase: 'ready', progress: 1, error: null }
+    const { wrapper, store } = mountPanel()
+    store.settings.beatAnalysisMode = 'liora'
+    await wrapper.setProps({
+      beatBuild: {
+        phase: 'analysing',
+        durationSeconds: 192,
+        playbackSeconds: 4,
+        completedRanges: [],
+        previewRanges: [{ startSeconds: 0, endSeconds: 10 }],
+        activeRange: { startSeconds: 0, endSeconds: 36 },
+        progress: 0,
+        error: null,
+      },
+    })
+    const feedback = wrapper.get('.beat-analysis-feedback')
+    expect(feedback.get('[role="status"]').text()).toContain('Liora 正在分析首段伴奏')
+    expect(feedback.get('.beat-analysis-position').text()).toContain('基础高亮')
+    expect(feedback.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('0')
+    expect(feedback.find('.beat-analysis-completed-range').exists()).toBe(false)
+    expect(feedback.find('.beat-analysis-active-range').exists()).toBe(true)
+    wrapper.unmount()
   })
 
   it('places a completed middle section at its actual position instead of filling a prefix', async () => {

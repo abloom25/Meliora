@@ -1,5 +1,6 @@
 import { onBeforeUnmount, readonly, ref, shallowRef, watch, type Ref } from 'vue'
 import type { LyricLine, LyricWord, LyricsSnapshot, Track } from '../../core/types'
+import { lyricLineColor, type TextColorVariables } from '../../core/theme/text'
 import type {
   LyricsWindowDebugSnapshot,
   LyricsWindowKind,
@@ -38,6 +39,7 @@ interface LyricsWindowOptions {
   lyricScale?: Readonly<Ref<number>>
   /** null/未设置时跟随主歌词比例。 */
   lyricWindowScale?: Readonly<Ref<number | null>>
+  textColors?: Readonly<Ref<TextColorVariables>>
   debugEnabled?: Readonly<Ref<boolean>>
 }
 
@@ -75,21 +77,22 @@ const popupStyles = `
   .cover { width: var(--cover-size); height: var(--cover-size); border-radius: 26%; object-fit: cover; background: rgba(255,255,255,.1); box-shadow: 0 10px 30px rgba(0,0,0,.3); }
   .copy { min-width: 0; }
   h1,p { overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; }
-  h1 { font-size: clamp(13px,3.5vw,17px); letter-spacing: -.02em; }
-  p { margin-top: 4px; color: rgba(255,255,255,.56); font-size: 12px; }
+  h1 { color: var(--song-title,white); font-size: clamp(13px,3.5vw,17px); letter-spacing: -.02em; }
+  p { margin-top: 4px; color: color-mix(in srgb,var(--song-artist,white) 56%,transparent); font-size: 12px; }
   /* 自动外边距只在有剩余空间时居中;超长活跃组从顶部滚动,不会向上溢出而无法读全。 */
   .lyrics { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
   .lyrics-lines { display: flex; flex: none; width: 100%; margin-block: auto; padding: .15em .12em .2em; flex-direction: column; gap: var(--line-gap); font-size: var(--lyric-size); }
   .lyrics-lines:empty { display: none; }
   .lyrics.scrolling { overflow: hidden; }
-  .line { --lyric-fill: rgba(255,255,255,.27); --lyric-idle: rgba(255,255,255,.27); flex: none; min-width: 0; overflow-wrap: anywhere; color: var(--lyric-fill); font-size: var(--lyric-size); font-weight: 690; line-height: 1.22; letter-spacing: -.035em; transition: opacity calc(.45s * var(--lyric-tempo,1)) ease,color calc(.45s * var(--lyric-tempo,1)) ease,text-shadow calc(.45s * var(--lyric-tempo,1)) ease; }
-  .line.before { --lyric-fill: rgba(255,255,255,.42); --lyric-idle: rgba(255,255,255,.42); }
-  .line.active { --lyric-fill: #fff; --lyric-idle: rgba(255,255,255,.32); text-shadow: 0 0 20px rgba(255,255,255,.18); }
+  .line { --line-strength: 27%; --lyric-unsung: var(--song-upcoming,white); --lyric-fill: color-mix(in srgb,var(--lyric-tone,white) var(--line-strength),transparent); --lyric-idle: var(--lyric-fill); flex: none; min-width: 0; overflow-wrap: anywhere; color: var(--lyric-fill); font-size: var(--lyric-size); font-weight: 690; line-height: 1.22; letter-spacing: -.035em; transition: opacity calc(.45s * var(--lyric-tempo,1)) ease,color calc(.45s * var(--lyric-tempo,1)) ease,text-shadow calc(.45s * var(--lyric-tempo,1)) ease; }
+  .line.before { --line-strength: 42%; }
+  .line.active { --line-strength: 100%; --line-translation: var(--song-translation,white); text-shadow: 0 0 20px rgba(255,255,255,.18); }
+  .line.active,.line[data-lyric-layered] { --lyric-idle: color-mix(in srgb,var(--lyric-unsung) 32%,transparent); }
   .main { display: block; }
   .line.secondary { text-align: right; }
   .line.harmony { font-size: .84em; opacity: .82; }
   /* 等待行置于同一个 flex/FLIP 容器，圆点与下一句始终共享整组位移。 */
-  .waiting-row { display: flex; flex: none; min-height: 1em; align-items: center; padding-block: .15em; visibility: hidden; }
+  .waiting-row { color: var(--song-lyric,white); display: flex; flex: none; min-height: 1em; align-items: center; padding-block: .15em; visibility: hidden; }
   .waiting-row.secondary { justify-content: flex-end; }
   .lyrics-waiting-indicator { display: inline-flex; height: .5em; gap: .18em; align-items: center; line-height: 1; transform-origin: left center; opacity: 0; }
   .waiting-row.secondary .lyrics-waiting-indicator { transform-origin: right center; }
@@ -124,14 +127,20 @@ const popupStyles = `
     .word.emphasized { --word-mask: linear-gradient(90deg,#000 0%,#000 calc(var(--lyric-word-fill,1) * 100%),rgba(0,0,0,var(--lyric-mask-idle)) calc(var(--lyric-word-fill,1) * 100% + .5em * var(--lyric-word-edge,0)),rgba(0,0,0,var(--lyric-mask-idle)) 100%); -webkit-mask-image: var(--word-mask); mask-image: var(--word-mask); }
     .word.emphasized[data-lyric-sweep] { background-image: none; --word-mask: linear-gradient(90deg,#000 var(--lyric-sweep-span),rgba(0,0,0,var(--lyric-mask-idle)) calc(var(--lyric-sweep-span) + var(--lyric-sweep-fade))); -webkit-mask-size: var(--lyric-sweep-size) 100%; mask-size: var(--lyric-sweep-size) 100%; -webkit-mask-position: var(--lyric-sweep-position) 0; mask-position: var(--lyric-sweep-position) 0; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; }
   }
-  .line[data-lyric-layered] { --lyric-idle: rgba(255,255,255,.32); }
+  .line.active .word.emphasized { color: color-mix(in srgb,var(--lyric-unsung),var(--lyric-fill) calc(var(--lyric-word-fill,1) * 100%)); }
   .line[data-lyric-layered] .lyric-original,.line[data-lyric-layered] .lyric-original-dim { transition: opacity 420ms cubic-bezier(.16,1,.3,1); }
   .line[data-lyric-layered] .lyric-original { opacity: 0; }
   .line[data-lyric-layered] .lyric-original-dim { opacity: 1; }
   .line[data-lyric-bright] .lyric-original { opacity: 1; }
   .line[data-lyric-bright] .lyric-original-dim { opacity: 0; }
   .roman,.translation { display: block; margin-top: .25em; font-size: max(12px,.68em); line-height: 1.4; letter-spacing: 0; opacity: .72; }
-  .roman { opacity: .58; }
+  .roman { opacity: .58; color: color-mix(in srgb,var(--song-roman,white) var(--line-strength),transparent); }
+  .translation { color: var(--line-translation,var(--lyric-fill)); }
+  @media (prefers-reduced-motion: no-preference) {
+    h1,p { transition: color .72s cubic-bezier(.16,1,.3,1); }
+    .roman { transition: color .45s ease; }
+    .translation { transition: color calc(.45s * var(--lyric-tempo,1)) ease; }
+  }
   .state { margin: auto 0; padding-block: .25em; overflow-wrap: anywhere; color: rgba(255,255,255,.5); font-size: clamp(14px,4vw,18px); font-weight: 620; }
   @media (max-width: 300px) {
     main { padding-inline: max(env(safe-area-inset-left),12px) max(env(safe-area-inset-right),12px); }
@@ -158,11 +167,11 @@ const popupStyles = `
     .lyric-char { translate: none; scale: 1; }
   }
   @media (prefers-contrast: more) {
-    .line { --lyric-mask-idle: .65; }
+    .line { --lyric-mask-idle: .65; --lyric-unsung: white; }
     .line { --lyric-fill: rgba(255,255,255,.65); --lyric-idle: rgba(255,255,255,.65); }
     .line.before { --lyric-fill: rgba(255,255,255,.8); --lyric-idle: rgba(255,255,255,.8); }
     .line.active { --lyric-fill: #fff; --lyric-idle: rgba(255,255,255,.65); }
-    .roman,.translation,.line.harmony { opacity: 1; }
+    .roman,.translation,.line.harmony { opacity: 1; color: inherit; }
   }
 `
 
@@ -190,6 +199,7 @@ export function useLyricsWindow({
   lyricAnimation,
   lyricScale,
   lyricWindowScale,
+  textColors,
   debugEnabled,
 }: LyricsWindowOptions) {
   const snapshot = shallowRef<LyricsSnapshot>({
@@ -506,10 +516,17 @@ export function useLyricsWindow({
       target.document.close()
       target.document.documentElement.classList.toggle('apple-font', isApplePlatform())
       writeLyricScale(target)
+      writeTextColors(target)
     } catch {
       // 极少数情况下 document.write 会抛错(如窗口已被回收),交给上层处理
       throw new Error('Failed to write lyrics window document')
     }
+  }
+
+  function writeTextColors(target: Window): void {
+    if (!textColors || target.closed) return
+    const style = target.document.documentElement.style
+    for (const [name, color] of Object.entries(textColors.value)) style.setProperty(name, color)
   }
 
   function writeLyricScale(target: Window): void {
@@ -643,7 +660,7 @@ export function useLyricsWindow({
         { transform: `translateY(${offset}px)`, ...(!anchor ? { opacity: 0 } : {}) },
         { transform: 'translateY(0)' },
       ],
-      { duration, easing: 'cubic-bezier(.16,1,.3,1)' },
+      { duration, easing: 'cubic-bezier(.29,0,.2,1)' },
     )
     scrollAnimations.set(lyricsContainer, animation)
     animation.onfinish = () => {
@@ -1212,6 +1229,9 @@ export function useLyricsWindow({
       const roleClass = `${line.agent === 'secondary' ? ' secondary' : ''}${line.background ? ' harmony background' : ''}`
       const desiredClass = `line ${positionClass}${lineIndex === focus ? ' focused' : ''}${roleClass}`
       if (node.className !== desiredClass) node.className = desiredClass
+      const tone = lyricLineColor(line, highlighted.has(lineIndex), completed.has(lineIndex))
+      if (node.style.getPropertyValue('--lyric-tone') !== tone)
+        node.style.setProperty('--lyric-tone', tone)
       const indexStr = String(lineIndex)
       if (node.dataset.index !== indexStr) node.dataset.index = indexStr
 
@@ -1393,6 +1413,11 @@ export function useLyricsWindow({
     stopKaraoke()
     startKaraoke()
   })
+  if (textColors)
+    watch(textColors, () => {
+      const target = lyricsWindow ?? openingWindow
+      if (target) writeTextColors(target)
+    })
   watch(
     () => lyricWindowScale?.value ?? lyricScale?.value ?? 1,
     () => {

@@ -1,0 +1,81 @@
+// 颜色在调用处按按钮组注入。预览与真实按钮复用同一套状态样式。
+@mixin group($name) {
+  --button-normal: var(--#{$name}-normal, white);
+  --button-hover: var(--#{$name}-hover, white);
+}
+
+@mixin icon-normal {
+  color: color-mix(in srgb, var(--button-normal) 80%, white);
+  background-color: transparent;
+}
+
+@mixin icon-hover {
+  color: color-mix(in srgb, var(--button-hover) 72%, white);
+  background-color: color-mix(in srgb, var(--button-hover) 15%, transparent);
+}
+
+@mixin icon-selected {
+  color: color-mix(in srgb, var(--button-normal) 62%, white);
+  background-color: color-mix(in srgb, var(--button-normal) 20%, transparent);
+}
+
+@mixin icon-button {
+  @include icon-normal;
+  &.active:not(:disabled) {
+    @include icon-selected;
+  }
+  @media (hover: hover) {
+    &:hover:not(:disabled) {
+      @include icon-hover;
+    }
+  }
+  &:focus-visible:not(:disabled) {
+    @include icon-hover;
+    outline: 2px solid var(--button-hover);
+    outline-offset: 2px;
+  }
+  &:active:not(:disabled) {
+    @include icon-hover;
+  }
+  &:disabled {
+    color: rgb(255 255 255 / 0.24);
+    cursor: default;
+  }
+}
+
+@mixin play-normal {
+  color: var(--button-ink, rgb(18 18 20));
+  background-color: var(--button-normal);
+}
+
+@mixin play-hover {
+  background-color: color-mix(in srgb, var(--button-hover) 84%, white);
+}
+
+// 旧版工具栏仅在面板打开时使用封面色圆底，图标和悬停保持中性。
+@mixin classic-tool($normal, $hover, $selected, $disabled) {
+  color: rgba(255, 255, 255, $normal);
+  background-color: transparent;
+  @media (hover: hover) {
+    &:hover:not(:disabled) {
+      color: white;
+      background-color: rgba(255, 255, 255, $hover);
+    }
+  }
+  &:active:not(:disabled) {
+    color: white;
+    background-color: rgba(255, 255, 255, $hover);
+  }
+  &.active:not(:disabled) {
+    color: rgb(255 255 255 / 0.94);
+    background-color: color-mix(in srgb, var(--accent) $selected, transparent);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  &:disabled {
+    color: rgba(255, 255, 255, $disabled);
+    cursor: default;
+  }
+}

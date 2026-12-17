@@ -282,6 +282,46 @@ export function nextPrimaryTime(lines: readonly LyricLine[], index: number): num
   return null
 }
 
+/** 只提前移动阅读位置。连唱时给滚动留出起步时间，句间留白较多时再提前一点。
+ * 不跨过重叠声部或间奏，高亮和逐字计时仍由原始场景控制。 */
+export function lyricApproach(
+  lines: readonly LyricLine[],
+  scene: LyricScene,
+  nextBoundary: number | null,
+  rate: number,
+): { index: number; start: number } | null {
+  if (
+    scene.anchor < 0 ||
+    scene.highlighted.length !== 1 ||
+    scene.highlighted[0] !== scene.anchor ||
+    scene.active.length !== 1 ||
+    scene.active[0] !== scene.anchor ||
+    nextBoundary === null
+  )
+    return null
+  let index = scene.anchor + 1
+  while (lines[index]?.background) index++
+  const current = lines[scene.anchor]
+  const start = lines[index]?.time
+  if (
+    current?.time == null ||
+    start == null ||
+    start <= current.time ||
+    nextPrimaryTime(lines, index) === start
+  )
+    return null
+  const end = current.endTime ?? start
+  if (end > start || nextBoundary !== (scene.held ? start : end)) return null
+  const speed = Number.isFinite(rate) && rate > 0 ? rate : 1
+  // 最多借用前一句的最后四分之一，极短句也要有稳定的阅读时间。
+  const lead = Math.min(
+    (start - current.time) / 4,
+    0.14 * speed + Math.min(0.08 * speed, (start - end) / 2),
+  )
+  if (!scene.held && start - end >= lead) return null
+  return { index, start: start - lead }
+}
+
 /**
  * 行间隔短于整套高亮过渡时长时按比例压缩,让快节奏歌词的高亮跟得上换行。
  * 位移不需要压缩——弹簧本身可被打断,新目标直接接管当前速度

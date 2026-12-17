@@ -27,6 +27,9 @@
   import { useLibraryStore } from '../stores/library'
   import { usePlayerLibrary } from '../composables/usePlayerLibrary'
   import { usePlayerArtwork } from '../composables/usePlayerArtwork'
+  import { resolveButtonColors } from '../core/theme/buttons'
+  import { progressColors } from '../core/theme/palette'
+  import { resolveTextColors } from '../core/theme/text'
   import { usePlayerPanels } from '../composables/usePlayerPanels'
   import { useAudioPlayer } from '../composables/useAudioPlayer'
   import { useLyricsWindow } from '../platform/web/useLyricsWindow'
@@ -278,6 +281,23 @@
   const cyclePlayModeWithHaptic = withHaptic(store.cyclePlayMode, 'heavy')
 
   const {
+    theme,
+    themeVariants,
+    cssTransitionSupported,
+    loadedCovers,
+    failedCovers,
+    markCoverLoaded,
+    markCoverFailed,
+    mainCoverReadyTrackId,
+    backgroundImage,
+    mainCoverItems,
+    setMainCoverImage,
+    handleMainCoverLoaded,
+    handleMainCoverError,
+  } = usePlayerArtwork(currentTrack, settings)
+  const textColors = computed(() => resolveTextColors(themeVariants.value, settings.value))
+
+  const {
     isOpen: lyricsWindowOpen,
     setSnapshot: setLyricsWindowSnapshot,
     toggleLyricsWindow,
@@ -293,6 +313,7 @@
     lyricAnimation: computed(() => settings.value.lyricAnimation),
     lyricScale: computed(() => settings.value.lyricScale),
     lyricWindowScale: computed(() => settings.value.lyricWindowScale),
+    textColors,
   })
   const { canInstall, isInstalled, install, iosInstallAvailable } = usePwaInstall()
 
@@ -375,22 +396,6 @@
   const favoriteIds = computed(() =>
     tracks.value.filter(library.isFavorite).map((track) => track.id),
   )
-  const {
-    accent,
-    accentSoft,
-    accentRgb,
-    cssTransitionSupported,
-    loadedCovers,
-    failedCovers,
-    markCoverLoaded,
-    markCoverFailed,
-    mainCoverReadyTrackId,
-    backgroundImage,
-    mainCoverItems,
-    setMainCoverImage,
-    handleMainCoverLoaded,
-    handleMainCoverError,
-  } = usePlayerArtwork(currentTrack, settings)
   const currentAlbum = computed(() => currentTrack.value?.album?.trim())
   const currentDisplayTitle = computed(() => {
     const track = currentTrack.value
@@ -480,7 +485,23 @@
     durationUnavailable: Boolean(store.errorMessage),
   }))
   const playModeIcon = computed(() => PLAY_MODE_META[settings.value.playMode].icon)
+  const buttonColors = computed(() => {
+    const { themeStyle, buttonColors } = settings.value
+    return resolveButtonColors(themeVariants.value[themeStyle], themeStyle, buttonColors)
+  })
+  const progressPalette = computed(() =>
+    progressColors(
+      themeVariants.value,
+      settings.value.progressColorEnabled ? settings.value.progressStyle : null,
+    ),
+  )
+  // 延续均衡背景的饱和度，按钮色板切换不重新绘制封面。
+  const artworkSaturation = computed(() => settings.value.backgroundSaturation * 0.82)
+  const backgroundFilters = computed(() =>
+    artworkFilters(settings.value.backgroundBlur, artworkSaturation.value),
+  )
   const beatStyle = computed(() => ({
+    ...textColors.value,
     '--player-viewport-width': viewportWidth.value ? `${viewportWidth.value}px` : '100vw',
     '--player-viewport-height': viewportHeight.value ? `${viewportHeight.value}px` : '100dvh',
     '--player-viewport-left': `${viewportLeft.value}px`,
@@ -491,15 +512,27 @@
     '--minimal-cover-size': `${minimalCoverSize.value}px`,
     // --beat-level 已移出本 computed：高频写入由节拍渲染适配器直接 setProperty 到目标节点，
     // 避免根元素 :style 改变触发整棵子树（233 个节点）样式重算。
-    '--accent': accent.value,
-    '--accent-soft': accentSoft.value,
-    '--accent-rgb': accentRgb.value,
+    '--accent': theme.value.accent,
+    '--accent-soft': theme.value.accentSoft,
+    '--accent-rgb': theme.value.rgb,
+    '--theme-secondary': theme.value.secondary,
+    '--theme-ambient': theme.value.ambient,
+    '--theme-glow': theme.value.glow,
+    '--transport-normal': buttonColors.value.transport.normal,
+    '--transport-hover': buttonColors.value.transport.hover,
+    '--actions-normal': buttonColors.value.actions.normal,
+    '--actions-hover': buttonColors.value.actions.hover,
+    '--navigation-normal': buttonColors.value.navigation.normal,
+    '--navigation-hover': buttonColors.value.navigation.hover,
+    '--progress-start': progressPalette.value.start,
+    '--progress-middle': progressPalette.value.middle,
+    '--progress-end': progressPalette.value.end,
+    '--button-ink': theme.value.onAccent,
+    '--artwork-shade': theme.value.shade,
     '--background-blur': `${settings.value.backgroundBlur}px`,
     '--background-saturation': settings.value.backgroundSaturation.toFixed(2),
-    '--artwork-focus-filter': artworkFilters(
-      settings.value.backgroundBlur,
-      settings.value.backgroundSaturation,
-    )[1],
+    '--artwork-base-filter': backgroundFilters.value[0],
+    '--artwork-focus-filter': backgroundFilters.value[1],
     '--beat-brightness': settings.value.beatBrightness.toFixed(2),
   }))
 
@@ -621,7 +654,8 @@
     ref="playerRoot"
     class="app-shell"
     :class="{
-      'background-disabled': !settings.dynamicBackground,
+      'background-disabled': backgroundImage === 'none',
+      'background-moving': isPlaying && backgroundImage !== 'none',
       'beat-disabled': !settings.beatFlash || settings.beatBrightness === 0,
       'chrome-hidden': chromeHidden && !lyricShareOpen,
       'drawer-open': listOpen || settingsOpen || debugOpen,
@@ -634,6 +668,7 @@
       'minimal-metadata-beside': minimalMetadataPlacement === 'beside',
       'beat-active': isPlaying && settings.beatFlash && settings.beatBrightness > 0,
       'css-theme-transition': cssTransitionSupported,
+      'classic-buttons': !settings.buttonColorEnabled,
     }"
     :style="beatStyle"
   >
@@ -643,20 +678,16 @@
         :key="backgroundImage"
         ref="artworkBackgroundRef"
         class="artwork-background"
-        :style="{ '--cover-image': backgroundImage, '--beat-level': '0' }"
+        :style="{ '--cover-image': backgroundImage }"
       >
         <ArtworkBackground
           :cover="currentTrack?.cover || ''"
           :blur="settings.backgroundBlur"
-          :saturation="settings.backgroundSaturation"
+          :saturation="artworkSaturation"
         />
       </div>
     </Transition>
-    <div
-      ref="backgroundOverlayRef"
-      class="background-overlay"
-      :style="{ '--beat-level': '0', '--beat-sustain': '0' }"
-    />
+    <div ref="backgroundOverlayRef" class="background-overlay" />
 
     <header class="topbar" @click="onTopbarClick">
       <div class="brand">
@@ -704,6 +735,7 @@
         <button
           class="nav-button settings-button"
           :class="{ active: settingsOpen && hasTracks }"
+          :aria-expanded="settingsOpen && hasTracks"
           :aria-label="hasTracks ? (settingsOpen ? '关闭设置' : '打开设置') : '暂无歌曲,设置不可用'"
           :title="hasTracks ? '设置' : '暂无歌曲,设置不可用'"
           :disabled="!hasTracks"
@@ -865,6 +897,7 @@
           </button>
           <button
             :class="{ active: listOpen }"
+            :aria-expanded="listOpen"
             :aria-label="listOpen ? '关闭曲库' : '打开曲库'"
             title="曲库"
             @click="toggleLibrary"
@@ -873,6 +906,7 @@
           </button>
           <button
             :class="{ active: mobileView === 'lyrics' }"
+            :aria-pressed="mobileView === 'lyrics'"
             :aria-label="mobileView === 'lyrics' ? '显示封面' : '显示歌词'"
             :disabled="lyricAvailability === 'unavailable'"
             @click="toggleLyrics"
@@ -887,6 +921,10 @@
       <Transition name="minimal-controls">
         <MinimalPlayerControls
           v-if="isMinimalPlayer"
+          :class="{
+            'classic-buttons': !settings.buttonColorEnabled,
+            'classic-progress': !settings.progressColorEnabled,
+          }"
           :is-playing="isPlaying"
           :current-time="currentTime"
           :mix="store.activeMix"
@@ -913,6 +951,7 @@
       <div class="bottom-progress">
         <PlayerControls
           variant="progress"
+          :text-colors="textColors"
           :on-toggle="toggleWithHaptic"
           :on-previous="previousWithHaptic"
           :on-next="nextWithHaptic"
@@ -932,6 +971,7 @@
         </button>
         <button
           :class="{ active: listOpen }"
+          :aria-expanded="listOpen"
           :aria-label="listOpen ? '关闭曲库' : '打开曲库'"
           title="曲库"
           @click="toggleLibrary"
@@ -940,6 +980,7 @@
         </button>
         <button
           :class="{ active: lyricsVisible }"
+          :aria-pressed="lyricsVisible"
           :aria-label="lyricsVisible ? '隐藏歌词' : '显示歌词'"
           :title="
             lyricsVisible
@@ -1092,6 +1133,7 @@
               :play-mode-text="playModeText"
               :sleep-timer="settingsSleepTimer"
               :capabilities="settingsCapabilities"
+              :theme-variants="themeVariants"
               :song-info="settingsSongInfo"
               :get-calibration-lyrics="getCalibrationLyrics"
               :get-playback-state="getLyricsPlaybackState"

@@ -1,6 +1,6 @@
 <script setup lang="ts">
   import { Pause, Play, SkipForward } from '@lucide/vue'
-  import { computed } from 'vue'
+  import { computed, useId } from 'vue'
   import type { ActiveMix } from '../core/audio/smart-mix'
 
   const props = withDefaults(
@@ -16,6 +16,7 @@
     { disabled: false, mix: null },
   )
 
+  const gradientId = useId()
   const safeDuration = computed(() =>
     Number.isFinite(props.duration) ? Math.max(0, props.duration) : 0,
   )
@@ -75,6 +76,13 @@
         :aria-valuetext="progressText"
         focusable="false"
       >
+        <defs>
+          <linearGradient :id="gradientId" x1="100%" x2="0%">
+            <stop offset="0%" stop-color="var(--progress-start)" />
+            <stop offset="50%" stop-color="var(--progress-middle)" />
+            <stop offset="100%" stop-color="var(--progress-end)" />
+          </linearGradient>
+        </defs>
         <circle class="minimal-progress-track" cx="32" cy="32" r="28" />
         <circle
           v-if="mix"
@@ -90,6 +98,7 @@
         <circle
           :class="{ incoming: mix }"
           class="minimal-progress-fill"
+          :stroke="`url(#${gradientId})`"
           cx="32"
           cy="32"
           r="28"
@@ -115,7 +124,10 @@
 </template>
 
 <style scoped lang="scss">
+  @use '../styles/player-buttons' as buttons;
+
   .minimal-player-controls {
+    @include buttons.group(transport);
     --minimal-button-size: max(44px, var(--minimal-control-size, 56px));
     display: flex;
     flex: none;
@@ -143,34 +155,43 @@
     place-items: center;
     border: 0;
     border-radius: 50%;
-    color: rgba(255, 255, 255, 0.9);
+    color: color-mix(in srgb, var(--button-normal) 80%, white);
     background: transparent;
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     transition:
-      background 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 180ms ease,
       opacity 180ms cubic-bezier(0.16, 1, 0.3, 1);
 
     &::before {
       position: absolute;
       inset: 6px;
       border-radius: inherit;
-      background: rgba(255, 255, 255, 0.1);
+      background: color-mix(in srgb, var(--button-normal) 10%, transparent);
       content: '';
       transition: background 180ms cubic-bezier(0.16, 1, 0.3, 1);
     }
 
-    &:hover:not(:disabled)::before {
-      background: rgba(255, 255, 255, 0.18);
+    @media (hover: hover) {
+      &:hover:not(:disabled) {
+        color: var(--button-hover);
+        &::before {
+          background: color-mix(in srgb, var(--button-hover) 17%, transparent);
+        }
+      }
     }
 
-    &:active:not(:disabled)::before {
-      background: rgba(255, 255, 255, 0.25);
+    &:active:not(:disabled),
+    &:focus-visible {
+      color: var(--button-hover);
+      &::before {
+        background: color-mix(in srgb, var(--button-hover) 24%, transparent);
+      }
     }
 
     &:focus-visible {
-      outline: 2px solid rgba(255, 255, 255, 0.9);
+      outline: 2px solid var(--button-hover);
       outline-offset: 2px;
     }
 
@@ -191,7 +212,17 @@
 
   .minimal-next::before {
     inset: 4px;
-    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .minimal-player-controls.classic-buttons {
+    --button-normal: white;
+    --button-hover: rgb(255 255 255 / 0.9);
+    .minimal-button {
+      color: var(--button-hover);
+    }
+    .minimal-next::before {
+      background: rgb(255 255 255 / 0.06);
+    }
   }
 
   .minimal-progress {
@@ -217,12 +248,16 @@
     stroke: rgba(255, 255, 255, 0.9);
   }
   .minimal-progress-fill.incoming {
-    stroke: var(--accent);
     transition: none;
+  }
+  .classic-progress .minimal-progress-fill {
+    stroke: rgb(255 255 255 / 0.9);
+    &.incoming {
+      stroke: var(--accent);
+    }
   }
 
   .minimal-progress-fill {
-    stroke: rgba(255, 255, 255, 0.9);
     stroke-linecap: round;
     transition: stroke-dashoffset 160ms cubic-bezier(0.16, 1, 0.3, 1);
   }
@@ -237,7 +272,9 @@
 
   @media (prefers-contrast: more) {
     .minimal-button,
-    .minimal-progress-fill {
+    .minimal-progress-fill,
+    .classic-progress .minimal-progress-fill.incoming,
+    .classic-progress .minimal-progress-fill {
       color: #fff;
       stroke: #fff;
     }

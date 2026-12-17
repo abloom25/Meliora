@@ -323,6 +323,7 @@ describe('adjacent beat preanalysis scheduling and promotion', () => {
     preview.levels[0][60] = 0.7
     current.dependencies.onPreview?.(preview)
     expect(h.controller.provisionalTimeline.value?.levels[0][60]).toBeCloseTo(0.7)
+    expect(h.controller.status.value.previewRanges).toEqual(preview.completedRanges)
     expect(h.controller.timeline.value).toBeNull()
     expect(h.controller.status.value.phase).toBe('fetching')
     expect(h.cache.size).toBe(0)
@@ -338,6 +339,7 @@ describe('adjacent beat preanalysis scheduling and promotion', () => {
     current.complete(timeline(120, 90))
     await flushPromises()
     expect(h.controller.provisionalTimeline.value).toBeNull()
+    expect(h.controller.status.value.previewRanges).toBeUndefined()
     expect(h.controller.timeline.value?.builtUntilSeconds).toBe(90)
     expect(h.jobs).toHaveLength(1)
   })

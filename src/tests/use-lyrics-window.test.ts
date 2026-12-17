@@ -945,7 +945,7 @@ describe('useLyricsWindow', () => {
     expect(nextLine.querySelector('.word')).toBe(nextWord)
     expect(animate).toHaveBeenCalledWith(
       [{ transform: 'translateY(60px)' }, { transform: 'translateY(0)' }],
-      { duration: 420, easing: 'cubic-bezier(.16,1,.3,1)' },
+      { duration: 420, easing: 'cubic-bezier(.29,0,.2,1)' },
     )
     expect(animate).toHaveBeenCalledTimes(1)
     for (let index = 3; index < 90; index += 1) {
@@ -972,7 +972,7 @@ describe('useLyricsWindow', () => {
     runPopupFrames(popup, 1)
     expect(animate).toHaveBeenCalledWith(
       [{ transform: 'translateY(140px)' }, { transform: 'translateY(0)' }],
-      { duration: 210, easing: 'cubic-bezier(.16,1,.3,1)' },
+      { duration: 210, easing: 'cubic-bezier(.29,0,.2,1)' },
     )
     expect(popup.document.querySelector('.active')?.getAttribute('data-index')).toBe('4')
     wrapper.unmount()
@@ -1048,7 +1048,7 @@ describe('useLyricsWindow', () => {
       expect(animate).toHaveBeenCalledTimes(1)
       expect(animate).toHaveBeenCalledWith(
         [{ transform: 'translateY(20px)' }, { transform: 'translateY(0)' }],
-        { duration: 420, easing: 'cubic-bezier(.16,1,.3,1)' },
+        { duration: 420, easing: 'cubic-bezier(.29,0,.2,1)' },
       )
       expect(popup.document.querySelector('.line.active')?.getAttribute('data-index')).toBe('2')
     } finally {
@@ -1448,6 +1448,11 @@ describe('useLyricsWindow', () => {
         [...popup.document.querySelectorAll('.line.active')].map((node) => node.textContent),
       ).toEqual(['Lead'])
       expect(popup.document.querySelector('.line.after')?.textContent).toBe('Future')
+      const tone = (selector: string) =>
+        popup.document.querySelector<HTMLElement>(selector)?.style.getPropertyValue('--lyric-tone')
+      expect(tone('.line.after')).toContain('--song-upcoming')
+      expect(tone('.line.secondary')).toContain('--song-past')
+      expect(tone('.line.harmony')).toContain('--song-past')
       expect(
         [...popup.document.querySelectorAll('.line.before')].map((node) => node.textContent),
       ).toEqual(['Duet', 'Harmony'])
@@ -1456,6 +1461,8 @@ describe('useLyricsWindow', () => {
       await nextTick()
       expect(popup.document.querySelectorAll('.line.before')).toHaveLength(0)
       expect(popup.document.querySelectorAll('.line.active')).toHaveLength(3)
+      expect(tone('.line.secondary')).toContain('--song-duet')
+      expect(tone('.line.harmony')).toContain('--song-harmony')
     } finally {
       wrapper.unmount()
     }
@@ -1894,7 +1901,7 @@ describe('useLyricsWindow', () => {
       expect(animate).toHaveBeenCalledTimes(1)
       expect(animate).toHaveBeenLastCalledWith(
         [{ transform: 'translateY(-30px)' }, { transform: 'translateY(0)' }],
-        { duration: 420, easing: 'cubic-bezier(.16,1,.3,1)' },
+        { duration: 420, easing: 'cubic-bezier(.29,0,.2,1)' },
       )
       mediaSeconds = 2
       currentTime.value = 2

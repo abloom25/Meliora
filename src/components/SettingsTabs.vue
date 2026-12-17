@@ -6,6 +6,7 @@
     { id: 'playback', label: '播放' },
     { id: 'lyrics', label: '歌词' },
     { id: 'appearance', label: '外观' },
+    { id: 'colors', label: '配色' },
     { id: 'more', label: '更多' },
   ] as const
   type TabId = (typeof tabs)[number]['id']

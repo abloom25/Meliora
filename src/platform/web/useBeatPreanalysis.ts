@@ -413,7 +413,11 @@ export function useBeatPreanalysis(
 
   const status = computed<BeatBuildStatus>(() => {
     void jobRevision.value
-    if (!options.adjacent) return currentStatus.value
+    const preview = provisionalTimeline.value
+    const current = preview
+      ? { ...currentStatus.value, previewRanges: rangesOf(preview) }
+      : currentStatus.value
+    if (!options.adjacent) return current
     const adjacent: BeatPreloadStatus[] = targets().map((target) => {
       const key = cacheKey(target.source)
       if (job?.key === key && isLive(job)) return { ...target, ...job.status }
@@ -422,7 +426,7 @@ export function useBeatPreanalysis(
       const error = backgroundFailures.get(key)
       return { ...target, ...saved, ...(error ? { phase: 'error' as const, error } : {}) }
     })
-    return { ...currentStatus.value, adjacent }
+    return { ...current, adjacent }
   })
 
   function publish(candidate: AnalysisJob): void {
@@ -609,6 +613,7 @@ export function useBeatPreanalysis(
         candidate.status = {
           ...candidate.status,
           phase: 'error',
+          recovering: false,
           activeRange: undefined,
           error: message,
         }

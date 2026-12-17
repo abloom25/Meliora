@@ -616,6 +616,50 @@ describe('player settings migration', () => {
     },
   )
 
+  it('restores the preferred palette and falls back to balanced for unknown or legacy values', async () => {
+    vi.useFakeTimers()
+    expect(migrateSettings({}).themeStyle).toBe('balanced')
+    expect(migrateSettings({ themeStyle: 'colorful' }).themeStyle).toBe('colorful')
+    expect(migrateSettings({ themeStyle: 'soft' }).themeStyle).toBe('soft')
+    expect(
+      migrateSettings({ themeStyle: 'constructor' as PlayerSettings['themeStyle'] }).themeStyle,
+    ).toBe('balanced')
+    const invalid = migrateSettings(
+      JSON.parse(
+        '{"buttonColors":{"transport":{"normal":"primary","hover":"unknown"}},"progressColorEnabled":"true","progressStyle":"unknown"}',
+      ),
+    )
+    expect(invalid.buttonColors.transport).toEqual({ normal: 'primary', hover: 'auto' })
+    expect(invalid.buttonColors.actions.hover).toBe('auto')
+    expect(invalid.progressColorEnabled).toBe(false)
+    expect(invalid.progressStyle).toBe('balanced')
+    expect(invalid.buttonColorEnabled).toBe(false)
+    expect(invalid.metadataColors.enabled).toBe(false)
+    expect(invalid.lyricColors.enabled).toBe(false)
+    const store = usePlayerStore()
+    store.settings.themeStyle = 'contrast'
+    store.settings.buttonColorEnabled = true
+    store.settings.lyricColors.enabled = true
+    store.settings.lyricColors.tones.roman = 'white'
+    store.settings.metadataColors.style = 'soft'
+    store.settings.buttonColors.navigation.hover = 'secondary'
+    store.settings.progressColorEnabled = true
+    store.settings.progressStyle = 'mono'
+    store.resetSettings(['volume'])
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(210)
+    activateTestPinia()
+    const { settings } = usePlayerStore()
+    expect(settings.themeStyle).toBe('contrast')
+    expect(settings.buttonColorEnabled).toBe(true)
+    expect(settings.lyricColors.enabled).toBe(true)
+    expect(settings.lyricColors.tones.roman).toBe('white')
+    expect(settings.metadataColors.style).toBe('soft')
+    expect(settings.buttonColors.navigation.hover).toBe('secondary')
+    expect(settings.progressColorEnabled).toBe(true)
+    expect(settings.progressStyle).toBe('mono')
+  })
+
   it('defaults missing or invalid Liora styles to the native brightness curve, independent of density', () => {
     for (const lioraStyle of [undefined, null, 0.5, 2, 4, 'blend', 'constructor', {}]) {
       const saved = migrateSettings({

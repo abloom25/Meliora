@@ -45,6 +45,9 @@ import { measureMixSilence, type MixSilence } from '../../core/audio/smart-mix'
 
 const ANALYSIS_TIMEOUT_MS = 120_000
 const MODEL_ANALYSIS_TIMEOUT_MS = 600_000
+// 单次分段读取已有 12 秒超时。给解码和首轮推理留出余量，避免静默等待整曲的时间上限。
+const MODEL_IDLE_MS = 20_000
+class ModelWorkerStalled extends Error {}
 const MAX_DURATION_SECONDS = 10 * 60
 const MAX_PCM_SAMPLES = 64 * 1024 * 1024
 const COPY_CHUNK_SAMPLES = 262144
@@ -215,12 +218,14 @@ function analyse(
             }))
     lease?.attach(worker)
     let settled = false
+    let idleTimer: number | undefined
     let unsubscribePriority: (() => void) | undefined
     let unsubscribeYield: (() => void) | undefined
     const finish = (action: () => void, keepSession = false): void => {
       if (settled) return
       settled = true
       window.clearTimeout(timer)
+      window.clearTimeout(idleTimer)
       signal.removeEventListener('abort', abort)
       unsubscribePriority?.()
       unsubscribeYield?.()
@@ -237,9 +242,33 @@ function analyse(
       dependencies.analysisTimeoutMs ??
         (dependencies.modelId ? MODEL_ANALYSIS_TIMEOUT_MS : ANALYSIS_TIMEOUT_MS),
     )
+    function observeWorker(): void {
+      if (settled || streamJob?.ending || !dependencies.modelId) return
+      window.clearTimeout(idleTimer)
+      idleTimer = window.setTimeout(() => {
+        finish(() =>
+          reject(new ModelWorkerStalled('Liora 长时间没有返回结果，请重试或切换到基础模式')),
+        )
+      }, MODEL_IDLE_MS)
+    }
+    // 让出任务时 Worker 可能仍阻塞在推理中。给它一次交回断点的机会，
+    // 超时只保留已经收到的区间，不重启已被拖动、暂停或切歌取代的任务。
+    function waitForYield(): void {
+      if (settled || !streamJob?.ending) return
+      window.clearTimeout(idleTimer)
+      idleTimer = window.setTimeout(() => streamJob?.finishYield(), 1500)
+    }
     signal.addEventListener('abort', abort, { once: true })
     const receive = (message: BeatPreanalysisResponse | StreamResponse): void => {
       if (settled) return
+      if (
+        message.type === 'patch' ||
+        message.type === 'read' ||
+        message.type === 'preview' ||
+        message.type === 'progress' ||
+        message.type === 'partial'
+      )
+        observeWorker()
       if (
         message.type === 'read' ||
         message.type === 'patch' ||
@@ -342,6 +371,8 @@ function analyse(
           (error) => finish(() => reject(error)),
         )
       }
+      if (settled) return
+      observeWorker()
       worker.postMessage(
         streamJob?.request ?? {
           type: 'build',
@@ -360,7 +391,9 @@ function analyse(
         if (settled || !Number.isFinite(playback.timeSeconds)) return
         try {
           if (streamJob) {
+            if (streamJob.ending) return
             streamJob.prioritize(playback.timeSeconds, playback.seeking)
+            waitForYield()
             return
           }
           worker.postMessage({
@@ -382,8 +415,11 @@ function analyse(
       unsubscribeYield = dependencies.subscribeYield?.(() => {
         if (settled) return
         try {
-          if (streamJob) streamJob.pause()
-          else worker.postMessage({ type: 'yield' })
+          if (streamJob) {
+            if (streamJob.ending) return
+            streamJob.pause()
+            waitForYield()
+          } else worker.postMessage({ type: 'yield' })
         } catch (error) {
           finish(() => reject(error))
         }
@@ -428,13 +464,38 @@ export async function buildBeatTimeline(
   onStatus: (status: BeatBuildStatus) => void,
   dependencies: BeatPreanalysisDependencies = {},
 ): Promise<BeatTimeline> {
-  const streaming = !dependencies.decode && !dependencies.createWorker && canStreamAudio()
-  try {
-    return await build(source, signal, onStatus, dependencies, streaming)
-  } catch (error) {
-    signal.throwIfAborted()
-    if (!streaming || !(error instanceof UnsupportedAudio)) throw error
-    return build(source, signal, onStatus, dependencies, false)
+  let streaming = !dependencies.decode && !dependencies.createWorker && canStreamAudio()
+  let recovering = false
+  let checkpoint = dependencies.checkpoint
+  for (;;) {
+    try {
+      return await build(
+        source,
+        signal,
+        recovering ? (status) => onStatus({ ...status, recovering: true }) : onStatus,
+        {
+          ...dependencies,
+          checkpoint,
+          onCheckpoint(next) {
+            checkpoint = next
+            dependencies.onCheckpoint?.(next)
+          },
+        },
+        streaming,
+      )
+    } catch (error) {
+      signal.throwIfAborted()
+      if (streaming && error instanceof UnsupportedAudio) {
+        streaming = false
+        continue
+      }
+      // 旧 Worker 已终止并归还会话。只重建一次，并从当前播放位置和已验证的断点续算。
+      if (!(error instanceof ModelWorkerStalled) || recovering) throw error
+      recovering = true
+      // 首段尚未产出时绕开可能卡住的流式解码器。有断点或长音频仍按分段方式恢复。
+      if (!checkpoint && (dependencies.durationSeconds ?? Infinity) <= MAX_DURATION_SECONDS)
+        streaming = false
+    }
   }
 }
 

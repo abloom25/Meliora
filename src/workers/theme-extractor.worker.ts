@@ -3,45 +3,50 @@
  *
  * 协议：
  *   主线程 → Worker:  { id: number, imageBitmap: ImageBitmap }
- *   Worker → 主线程:  { id: number, theme: ThemeColor | null }
+ *   Worker → 主线程:  成功返回 theme（透明图为 null），读取失败省略 theme。
  */
 
-import { extractThemeColorFromPixels, type ThemeColor } from '../core/theme/palette'
+import {
+  extractThemeVariantsFromPixels,
+  THEME_SAMPLE_SIZE as SAMPLE_SIZE,
+  type ThemeVariants,
+} from '../core/theme/palette'
 
 interface RequestMessage {
   id: number
   imageBitmap: ImageBitmap
 }
 
-interface ResponseMessage {
+export interface ThemeResponse {
   id: number
-  theme: ThemeColor | null
+  theme?: ThemeVariants | null
 }
 
 // 复用 OffscreenCanvas 节省每次创建的开销
-const SAMPLE_SIZE = 72
 let canvas: OffscreenCanvas | null = null
 let context: OffscreenCanvasRenderingContext2D | null = null
 
 self.addEventListener('message', (event: MessageEvent<RequestMessage>) => {
   const { id, imageBitmap } = event.data
-  let theme: ThemeColor | null = null
+  const response: ThemeResponse = { id }
   try {
     if (!canvas) {
       canvas = new OffscreenCanvas(SAMPLE_SIZE, SAMPLE_SIZE)
       context = canvas.getContext('2d', { willReadFrequently: true })
+      if (!context) canvas = null
     }
     if (context) {
       context.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE)
       context.drawImage(imageBitmap, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE)
       const pixels = context.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data
-      theme = extractThemeColorFromPixels(pixels, SAMPLE_SIZE, SAMPLE_SIZE)
+      response.theme = extractThemeVariantsFromPixels(pixels, SAMPLE_SIZE, SAMPLE_SIZE)
     }
   } catch {
-    theme = null
+    // 读到跨域图片后画布会一直不可读，下次请求重新创建。
+    canvas = null
+    context = null
   } finally {
     imageBitmap.close()
   }
-  const response: ResponseMessage = { id, theme }
   ;(self as unknown as Worker).postMessage(response)
 })

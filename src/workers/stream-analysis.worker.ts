@@ -115,7 +115,9 @@ function publisher(job: StreamAnalysisJob, preview: boolean, from: number) {
   let start = job.firstTick
   let next = from
   let used = from > start ? 1 : 0
-  let initial = true
+  // 基础预览先给出 100ms。Liora 一有可插值的正式结果就接管，
+  // 后续按音频时间批量上报，不让每个解码包都触发一次页面和缓存更新。
+  let batch = preview ? 7 : job.mode === 'liora' ? 2 : 16
   function publish(): void {
     if (used < 2) return
     const values = rows.slice(0, used * ROW_WIDTH)
@@ -123,7 +125,7 @@ function publisher(job: StreamAnalysisJob, preview: boolean, from: number) {
     rows.copyWithin(0, (used - 1) * ROW_WIDTH, used * ROW_WIDTH)
     start += used - 1
     used = 1
-    initial = false
+    batch = job.mode === 'liora' ? 31 : 121
   }
   function row(values: Float32Array, base = 0): void {
     const tick = next++
@@ -134,7 +136,7 @@ function publisher(job: StreamAnalysisJob, preview: boolean, from: number) {
     // sustain overlay into it again would flatten the original contrast.
     rows[p + 4] = preview || job.mode === 'basic' ? values[base + 4]! : 0
     used++
-    if (used >= (initial ? 16 : 121)) publish()
+    if (used >= batch) publish()
   }
   function finish(): void {
     const dark = new Float32Array(ROW_WIDTH)
@@ -201,7 +203,6 @@ async function analyse(job: StreamAnalysisJob): Promise<void> {
     if (!count) return
     const values = new Float32Array(wasm.memory.buffer, wasm.output(), count * 4)
     for (let i = 0; i < count; i++) formal.row(values, i * 4)
-    formal.publish()
     if (formal.next > job.firstTick + TIMELINE_HZ * 5) basic = null
   }
   const stop = (): boolean =>

@@ -1,6 +1,6 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import type { Track, PlayerSettings } from '../core/types'
-import { extractThemeColor, type ThemeColor } from '../platform/web/theme'
+import { extractThemeVariants, type ThemeVariants } from '../platform/web/theme'
 import { useThemeAccent } from './useThemeAccent'
 import { useCoverCache } from './useCoverCache'
 
@@ -23,8 +23,7 @@ export function usePlayerArtwork(
   })
 
   // Theme accent composable
-  const { accent, accentSoft, accentRgb, applyTheme, resetTheme, cssTransitionSupported } =
-    useThemeAccent()
+  const { theme, themeVariants, applyTheme, resetTheme, cssTransitionSupported } = useThemeAccent()
 
   // Cover cache composable (singleton)
   const {
@@ -99,24 +98,20 @@ export function usePlayerArtwork(
     if (!trackId) return
     markCoverLoaded(trackId, coverUrl)
     markMainCoverReady(trackId)
+    // 首次加载失败也可能只是断网，同源重试成功后仍可取色。由采样层判定像素能否读取。
     if (!decoded) {
       resetTheme()
       return
     }
-    // extractThemeColor 现在是 async（Worker 化）；直接 await 即可。
-    // 如果 Worker 路径成功就返回新主题色；失败时内部已自动 fallback 到主线程 + null 兜底。
-    let immediateTheme: ThemeColor | null
+    let palette: ThemeVariants | null
     try {
-      immediateTheme = await extractThemeColor(image)
+      palette = await extractThemeVariants(image)
     } catch {
-      immediateTheme = null
+      palette = null
     }
     if (!isCurrentImage(image, coverUrl, revision)) return
-    if (!immediateTheme) {
-      resetTheme()
-      return
-    }
-    applyTheme(immediateTheme)
+    if (palette) applyTheme(palette)
+    else resetTheme()
   }
 
   function ensureMainCoverReady(image: HTMLImageElement, trackId: string): Promise<void> {
@@ -191,7 +186,7 @@ export function usePlayerArtwork(
   }
 
   watch(
-    [() => currentTrack.value?.id, () => currentTrack.value?.cover],
+    [() => currentTrack.value?.id, () => mainCoverItems.value[0]?.cover],
     ([id, cover], [oldId, oldCover]) => {
       if (cover && cover === oldCover && id && oldId && mainCoverReadyTrackId.value === oldId) {
         markMainCoverReady(id)
@@ -200,7 +195,7 @@ export function usePlayerArtwork(
       if (cover && cover === oldCover) return
       coverRevision += 1
       resetMainCover()
-      if (!currentTrack.value?.cover) resetTheme()
+      if (!cover) resetTheme()
       void nextTick(reconcileMainCover)
     },
     // 曲库刷新会先删除旧 cover 再填回元信息；只观察这一批更新最终的身份，
@@ -209,9 +204,8 @@ export function usePlayerArtwork(
   )
 
   return {
-    accent,
-    accentSoft,
-    accentRgb,
+    theme,
+    themeVariants,
     cssTransitionSupported,
     loadedCovers,
     failedCovers,

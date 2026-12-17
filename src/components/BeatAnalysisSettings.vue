@@ -207,12 +207,23 @@
   const continuousSeconds = computed(() =>
     continuousBeatCoverage(completedRanges.value, playbackSeconds.value, durationSeconds.value),
   )
+  const previewSeconds = computed(() =>
+    continuousBeatCoverage(
+      state.value.previewRanges ?? [],
+      playbackSeconds.value,
+      durationSeconds.value,
+    ),
+  )
   const positionLabel = computed(() => {
     if (playbackSeconds.value >= durationSeconds.value) return '已到歌曲结尾'
     if (continuousSeconds.value > 0) {
       const duration =
         continuousSeconds.value < 1 ? '不足 1 秒' : formatAnalysisTime(continuousSeconds.value)
       return `当前位置${usesModel.value ? '模型结果' : ''}已就绪 · 可连续高亮 ${duration}`
+    }
+    if (usesModel.value && previewSeconds.value > 0) {
+      const time = previewSeconds.value < 1 ? '不足 1 秒' : formatAnalysisTime(previewSeconds.value)
+      return `当前位置可用基础高亮 · 可连续高亮 ${time}`
     }
     if (activeRange.value) {
       if (activeRange.value.startSeconds > playbackSeconds.value) return '正在提前准备后续区间'
@@ -244,6 +255,8 @@
     return `已完成 ${progress.value}%${completed ? `；${coverage} ${completed}` : `；尚无${coverage}`}${active}；播放位置 ${formatAnalysisTime(playbackSeconds.value)}`
   })
   const statusLabel = computed(() => {
+    if (state.value.recovering && !state.value.error && !availableSeconds.value)
+      return 'Liora 未响应，正在重新分析'
     switch (state.value.phase) {
       case 'fetching':
         return '正在读取整首音频'
@@ -252,6 +265,7 @@
       case 'loading-model':
         return '正在加载本机模型'
       case 'analysing':
+        if (usesModel.value && !availableSeconds.value) return 'Liora 正在分析首段伴奏'
         if (durationSeconds.value > 0)
           return `已完成 ${formatAnalysisTime(availableSeconds.value)} / ${formatAnalysisTime(durationSeconds.value)} · ${progress.value}%`
         return `正在构建节奏 · ${progress.value}%`
@@ -279,7 +293,7 @@
       return store.isPlaying ? '接近已准备区间末端时自动续建' : '已保留分析结果，继续播放后按需续建'
     if (state.value.phase === 'analysing')
       return usesModel.value
-        ? '先显示已算好的基础高亮，Liora 就绪后接管。进度只统计 Liora 的结果。'
+        ? 'Liora 就绪前先用基础节拍。进度条只统计已完成的模型分析。'
         : '根据播放位置与分析速度，优先准备即将播放的部分'
     if (busy.value) return '正在准备音频，当前位置就绪后开始高亮'
     return '播放后优先分析当前位置，分段就绪即开始高亮'

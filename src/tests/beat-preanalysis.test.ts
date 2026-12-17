@@ -1381,6 +1381,61 @@ describe('browser beat preanalysis', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('announces the first planned range and replaces an unresponsive Liora worker only once', async () => {
+    vi.useFakeTimers()
+    const workers: MockWorker[] = []
+    const h = harness({
+      modelId: 'liora',
+      readModel: async () => ({ model: new ArrayBuffer(8), wasmBinary: new ArrayBuffer(8) }),
+      createWorker: () => {
+        const worker = new MockWorker()
+        workers.push(worker)
+        return worker as unknown as Worker
+      },
+    })
+    const rejected = expect(h.promise).rejects.toThrow('Liora 长时间没有返回结果')
+    await flushPromises()
+    expect(h.onStatus.mock.lastCall![0]).toMatchObject({
+      activeRange: { startSeconds: 0, endSeconds: 1 },
+      availableSeconds: 0,
+    })
+    await vi.advanceTimersByTimeAsync(15_000)
+    workers[0]!.reply({ type: 'patch', first: 0, values: new Float32Array(7 * 5), preview: true })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(workers).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(5001)
+    await flushPromises()
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce()
+    expect(workers).toHaveLength(2)
+    expect(h.onStatus.mock.lastCall![0]).toMatchObject({ recovering: true, availableSeconds: 0 })
+    await vi.advanceTimersByTimeAsync(20_001)
+    await rejected
+    expect(workers).toHaveLength(2)
+    expect(workers[1]!.terminate).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('releases a stuck Liora session on seek without restarting the obsolete range', async () => {
+    vi.useFakeTimers()
+    let prioritize!: (state: BeatPlaybackState) => void
+    const h = harness({
+      modelId: 'liora',
+      readModel: async () => ({ model: new ArrayBuffer(8), wasmBinary: new ArrayBuffer(8) }),
+      subscribePriority(listener) {
+        prioritize = listener
+        return () => {}
+      },
+    })
+    await flushPromises()
+    h.worker.reply({ type: 'patch', first: 0, values: new Float32Array(16 * 5), preview: false })
+    prioritize({ timeSeconds: 0.8, playing: true, seeking: true, playbackRate: 1 })
+    await vi.advanceTimersByTimeAsync(1501)
+    expect((await h.promise).completedRanges).toEqual([{ startSeconds: 0, endSeconds: 0.25 }])
+    expect(h.createWorker).toHaveBeenCalledOnce()
+    expect(h.worker.terminate).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('aborts the audio transfer when its download deadline expires', async () => {
     vi.useFakeTimers()
     const fetcher: typeof fetch = (_url, init) =>

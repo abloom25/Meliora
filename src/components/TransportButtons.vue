@@ -47,8 +47,11 @@
 </template>
 
 <style scoped lang="scss">
+  @use '../styles/player-buttons' as buttons;
+
   .transport-buttons,
   .mini-buttons {
+    @include buttons.group(transport);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -65,22 +68,75 @@
     display: grid;
     place-items: center;
     border: 0;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.66);
     cursor: pointer;
     transition:
-      opacity 160ms ease,
+      color 160ms ease,
       transform 160ms ease,
-      background 160ms ease;
+      background-color 160ms ease;
 
-    &:hover {
-      opacity: 1;
-      transform: scale(1.06);
+    @media (hover: hover) {
+      &:hover {
+        transform: scale(1.06);
+      }
+    }
+    &:active {
+      transform: scale(0.94);
     }
 
     &:focus-visible {
-      outline: 2px solid var(--accent);
+      outline: 2px solid var(--button-hover);
       outline-offset: 3px;
+    }
+  }
+
+  :not(.classic-buttons) > .control-button,
+  :not(.classic-buttons) > .mini-play {
+    @include buttons.icon-button;
+  }
+
+  .classic-buttons {
+    --button-hover: var(--accent);
+    --button-normal: rgb(255 255 255 / 0.88);
+    --button-ink: rgb(18 18 20 / 0.86);
+    .control-button,
+    .mini-play {
+      background: transparent;
+      color: white;
+    }
+    .control-button {
+      color: rgb(255 255 255 / 0.66);
+      opacity: 0.78;
+      transition:
+        opacity 160ms ease,
+        transform 160ms ease,
+        background-color 160ms ease;
+      &:hover,
+      &:focus-visible,
+      &:active {
+        opacity: 1;
+      }
+    }
+    &.is-page {
+      --button-normal: rgb(255 255 255 / 0.86);
+    }
+    &.is-vertical {
+      --button-normal: rgb(255 255 255 / 0.9);
+      --button-ink: rgb(18 18 20 / 0.9);
+      .control-button {
+        color: rgb(255 255 255 / 0.7);
+        &:hover,
+        &:focus-visible,
+        &:active {
+          color: rgb(255 255 255 / 0.94);
+          background-color: rgb(255 255 255 / 0.09);
+        }
+      }
+    }
+    .play-button:is(:hover, :focus-visible, :active) {
+      background-color: rgb(255 255 255 / 0.94);
+    }
+    &.is-vertical .play-button:is(:hover, :focus-visible, :active) {
+      background-color: white;
     }
   }
 
@@ -88,19 +144,23 @@
     width: 34px;
     height: 32px;
     border-radius: 50%;
-    opacity: 0.78;
   }
 
   .play-button {
+    @include buttons.play-normal;
     width: 38px;
     height: 38px;
     border-radius: 50%;
-    background: rgba(255, 255, 255, 0.88);
-    color: rgba(18, 18, 20, 0.86);
     box-shadow: inset 0 1px rgba(255, 255, 255, 0.38);
 
-    &:hover {
-      background: rgba(255, 255, 255, 0.94);
+    @media (hover: hover) {
+      &:hover {
+        @include buttons.play-hover;
+      }
+    }
+    &:focus-visible,
+    &:active {
+      @include buttons.play-hover;
     }
   }
 
@@ -108,8 +168,6 @@
     width: 36px;
     height: 36px;
     border-radius: 50%;
-    background: transparent;
-    color: #fff;
   }
 
   .transport-buttons.is-bar {
@@ -124,12 +182,6 @@
   .transport-buttons.is-page .play-button {
     width: 58px;
     height: 58px;
-    background: rgba(255, 255, 255, 0.86);
-    color: rgba(18, 18, 20, 0.86);
-
-    &:hover {
-      background: rgba(255, 255, 255, 0.94);
-    }
   }
 
   .transport-buttons.is-page .control-button {
@@ -146,31 +198,14 @@
   .transport-buttons.is-vertical .control-button {
     width: 38px;
     height: 38px;
-    color: rgba(255, 255, 255, 0.7);
-
-    &:hover {
-      background: rgba(255, 255, 255, 0.09);
-      color: rgba(255, 255, 255, 0.94);
-    }
-
-    &:focus-visible {
-      background: rgba(255, 255, 255, 0.12);
-    }
   }
 
   .transport-buttons.is-vertical .play-button {
     width: 46px;
     height: 46px;
-    background: rgba(255, 255, 255, 0.9);
-    color: rgba(18, 18, 20, 0.9);
     box-shadow:
       0 8px 22px rgba(0, 0, 0, 0.2),
       inset 0 1px rgba(255, 255, 255, 0.45);
-
-    &:hover {
-      background: #fff;
-      transform: scale(1.05);
-    }
 
     &:focus-visible {
       outline-offset: 4px;

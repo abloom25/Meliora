@@ -4,6 +4,7 @@ import {
   isSpringSettled,
   snapSpring,
   springFromDuration,
+  stepSmoothSpring,
   stepSpring,
 } from '../core/motion/spring'
 
@@ -16,6 +17,41 @@ function settle(state: ReturnType<typeof createSpringState>, target: number, sec
 }
 
 describe('spring', () => {
+  it('starts smoothly, brakes without overshoot and preserves acceleration across redirects', () => {
+    const state = createSpringState(0)
+    stepSmoothSpring(state, 100, 21, 1 / 60)
+    expect(state.value).toBeGreaterThan(0)
+    expect(state.value).toBeLessThan(0.7)
+    stepSmoothSpring(state, 100, 21, 0.08)
+    const before = { ...state }
+    stepSmoothSpring(state, -40, 21, 1e-8)
+    expect(state.velocity).toBeCloseTo(before.velocity, 3)
+    expect(state.acceleration!).toBeCloseTo(before.acceleration!, 0)
+    snapSpring(state, 0)
+    expect(state.acceleration).toBe(0)
+    for (let i = 0; i < 60; i++) {
+      const previous = state.value
+      stepSmoothSpring(state, 100, 21, 1 / 60)
+      expect(state.value).toBeGreaterThanOrEqual(previous)
+      expect(state.value).toBeLessThanOrEqual(100)
+    }
+    expect(state.value).toBeCloseTo(100, 3)
+  })
+
+  it('follows the same smooth curve at 30, 60 and 120 Hz including dropped frames', () => {
+    const reference = createSpringState(80, -20)
+    stepSmoothSpring(reference, 0, 21, 0.2)
+    for (const frames of [6, 12, 24]) {
+      const state = createSpringState(80, -20)
+      for (let i = 0; i < frames; i++) stepSmoothSpring(state, 0, 21, 0.2 / frames)
+      expect(state.value).toBeCloseTo(reference.value, 9)
+      expect(state.velocity).toBeCloseTo(reference.velocity, 9)
+      expect(state.acceleration!).toBeCloseTo(reference.acceleration!, 8)
+      stepSmoothSpring(state, 12, 21, 0.4)
+      expect(state).toEqual({ value: 12, velocity: 0, acceleration: 0 })
+    }
+  })
+
   it('converges to the target and stops', () => {
     const state = createSpringState(120)
     settle(state, 0, 1.5)

@@ -305,6 +305,100 @@ async function moveTo(store: ReturnType<typeof usePlayerStore>, time: number) {
 }
 
 describe('LyricsPanel', () => {
+  it('moves only the scroll position during the last syllable without advancing scale or fill', async () => {
+    const state = { timeSeconds: 1.2, playing: false, seeking: false, playbackRate: 1 }
+    mockedLoadTrackLyrics.mockResolvedValueOnce([
+      { time: 0, endTime: 2, text: 'old', words: [{ time: 0, duration: 2, text: 'old' }] },
+      { time: 2, endTime: 4, text: 'new', words: [{ time: 2, duration: 2, text: 'new' }] },
+    ])
+    const { wrapper, store } = await mountReadyPanel({ getLyricsPlaybackState: () => state })
+    state.playing = true
+    store.isPlaying = true
+    await flushVueUpdates()
+    const row = wrapper.get<HTMLElement>('[data-lyric-index="1"]')
+    const position = lineY(wrapper, 1)
+    const scale = () => Number(row.element.style.getPropertyValue('--lyric-line-scale'))
+    const fill = () =>
+      wrapper
+        .get<HTMLElement>('.active .lyric-word')
+        .element.style.getPropertyValue('--lyric-word-fill')
+    async function advance(frames: number) {
+      for (let frame = 0; frame < frames; frame++) {
+        state.timeSeconds += 0.016
+        runSpringFrames(1)
+        await flushVueUpdates()
+      }
+    }
+    await advance(40)
+    expect(lineY(wrapper, 1)).toBeCloseTo(position, 2)
+    const before = scale()
+    expect(before).toBeCloseTo(0.97, 3)
+    const classes = row.classes()
+    await advance(9)
+    expect(row.classes()).toEqual(classes)
+    expect(row.classes()).not.toContain('active')
+    expect(lineY(wrapper, 1)).toBeLessThan(position - 1)
+    expect(lineY(wrapper, 1)).toBeGreaterThan(ANCHOR_Y)
+    expect(scale()).toBeCloseTo(before, 4)
+    expect(fill()).toBe('0.992')
+    await advance(7)
+    expect(row.classes()).toContain('active')
+    expect(scale()).toBeGreaterThan(before)
+    expect(fill()).toBe('0.048')
+    expect(lineY(wrapper, 1)).toBeLessThan(ANCHOR_Y + PITCH * 0.3)
+  })
+
+  it('moves focus in a short lyric gap without lighting the next words early', async () => {
+    const state = { timeSeconds: 1.7, playing: false, seeking: false, playbackRate: 1 }
+    let notify = () => {}
+    mockedLoadTrackLyrics.mockResolvedValueOnce([
+      { time: 0, endTime: 1.6, text: 'old' },
+      { time: 2, endTime: 4, text: 'new', words: [{ time: 2, duration: 2, text: 'new' }] },
+    ])
+    const { wrapper, store } = await mountReadyPanel({
+      getLyricsPlaybackState: () => state,
+      subscribeLyricsPlayback: (listener) => {
+        notify = listener
+        return () => {}
+      },
+    })
+    state.playing = true
+    store.isPlaying = true
+    await flushVueUpdates()
+    state.timeSeconds = 1.77
+    notify()
+    await flushVueUpdates()
+    const before = lineY(wrapper, 1)
+    state.timeSeconds = 1.88
+    notify()
+    await flushVueUpdates()
+    const row = wrapper.get('[data-lyric-index="1"]')
+    runSpringFrames(6)
+    expect(lineY(wrapper, 1)).toBeLessThan(before)
+    expect(row.classes()).not.toContain('active')
+    expect(wrapper.get('.active').attributes('data-lyric-index')).toBe('0')
+    state.playing = false
+    notify()
+    await flushVueUpdates()
+    runSpringFrames(90)
+    expect(lineY(wrapper, 1)).toBeCloseTo(ANCHOR_Y, 1)
+    state.seeking = true
+    state.timeSeconds = 1.84
+    notify()
+    await flushVueUpdates()
+    runSpringFrames(90)
+    expect(lineY(wrapper, 1)).toBeCloseTo(before, 1)
+    state.seeking = false
+    state.playing = true
+    state.timeSeconds = 2.1
+    notify()
+    await flushVueUpdates()
+    expect(row.classes()).toContain('active')
+    expect(
+      row.get<HTMLElement>('.lyric-word').element.style.getPropertyValue('--lyric-word-fill'),
+    ).toBe('0.050')
+  })
+
   it('exposes original calibration timings and rejects stale lyrics as soon as the track changes', async () => {
     mockedGetLyricsSource.mockReturnValue('meting')
     mockedLoadTrackLyrics.mockResolvedValueOnce(karaokeLines)
@@ -1195,13 +1289,21 @@ describe('LyricsPanel', () => {
     it('distinguishes completed, singing and upcoming lines and restores them after seeking back', async () => {
       const { wrapper, store } = await mountReadyPanel({ currentTime: 11 })
       const classes = (index: number) => wrapper.get(`[data-lyric-index="${index}"]`).classes()
+      const tone = (index: number) =>
+        wrapper
+          .get<HTMLElement>(`[data-lyric-index="${index}"]`)
+          .element.style.getPropertyValue('--lyric-tone')
 
+      expect(tone(1)).toContain('--song-past')
+      expect(tone(2)).toContain('--song-lyric')
+      expect(tone(3)).toContain('--song-upcoming')
       expect(classes(1)).toContain('completed')
       expect(classes(2)).toContain('active')
       expect(classes(2)).not.toContain('completed')
       expect(classes(3)).not.toContain('completed')
 
       await moveTo(store, 1)
+      expect(tone(1)).toContain('--song-upcoming')
       expect(classes(0)).toContain('active')
       expect(classes(1)).not.toContain('completed')
       expect(classes(2)).not.toContain('completed')
@@ -1409,7 +1511,17 @@ describe('LyricsPanel', () => {
       expect(tempo).toBeLessThan(1)
     })
 
-    it('uses boundary timers for plain lines between timeupdate events without continuous RAF', async () => {
+    it('stops requesting frames after the initial playback scale settles on a plain line', async () => {
+      const { store, wrapper } = await mountReadyPanel()
+      store.isPlaying = true
+      await flushVueUpdates()
+      runSpringFrames(45)
+      await flushVueUpdates()
+      expect(wrapper.get('.lyric-line.active').attributes('data-lyric-index')).toBe('0')
+      expect(rafCallbacks).toHaveLength(0)
+    })
+
+    it('uses boundary timers for rapid plain lines between timeupdate events', async () => {
       const rapidLines: LyricLine[] = Array.from({ length: 20 }, (_, index) => ({
         time: index * 0.3,
         text: `Rapid ${index}`,
@@ -1417,9 +1529,11 @@ describe('LyricsPanel', () => {
       mockedLoadTrackLyrics.mockResolvedValueOnce(rapidLines)
       const { wrapper, store } = await mountReadyPanel()
 
+      const timers = vi.spyOn(window, 'setTimeout')
       store.isPlaying = true
       await flushVueUpdates()
-      expect(rafCallbacks).toHaveLength(0)
+      // 300ms 的相邻行，最后四分之一开始准备位置，计时器和缩放动画独立。
+      expect(timers.mock.calls.some(([, delay]) => Math.abs(Number(delay) - 225) < 1)).toBe(true)
 
       // timeupdate 事件间隔内(锚点仍停在 currentTime=0)推进 900ms 真实时间:
       // 外推时钟到 0.9s,高亮落在第 3 行(0.9s)

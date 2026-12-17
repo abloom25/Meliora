@@ -7,6 +7,8 @@
 export interface SpringState {
   value: number
   velocity: number
+  /** 仅三阶跟随使用，切换到普通弹簧或瞬移时清空。 */
+  acceleration?: number
 }
 
 export interface SpringConfig {
@@ -36,6 +38,7 @@ export function stepSpring(
   dt: number,
 ): SpringState {
   if (!Number.isFinite(dt) || dt <= 0) return state
+  if (state.acceleration !== undefined) state.acceleration = 0
   if (dt > MAX_INTEGRATION_SECONDS) {
     state.value = target
     state.velocity = 0
@@ -82,6 +85,33 @@ export function stepSpring(
   return state
 }
 
+/**
+ * 三阶临界阻尼。连续换目标时保留位置、速度和加速度，避免起步的冲击。
+ * (D + ω)³(x - target) = 0，闭式解为二次多项式乘指数衰减。
+ * 与普通弹簧一样原地更新，dt 单位为秒，frequency 单位为 rad/s。
+ */
+export function stepSmoothSpring(
+  state: SpringState,
+  target: number,
+  frequency: number,
+  dt: number,
+): SpringState {
+  if (!Number.isFinite(dt) || dt <= 0) return state
+  if (dt > MAX_INTEGRATION_SECONDS) return snapSpring(state, target)
+  const x = state.value - target
+  const v = state.velocity
+  const w = frequency
+  const b = v + w * x
+  const c = ((state.acceleration ?? 0) + w * (v + b)) / 2
+  const position = x + dt * (b + c * dt)
+  const slope = b + 2 * c * dt
+  const decay = Math.exp(-w * dt)
+  state.value = target + position * decay
+  state.velocity = (slope - w * position) * decay
+  state.acceleration = (2 * c - 2 * w * slope + w * w * position) * decay
+  return state
+}
+
 /** 位置与速度同时进入阈值内才算静止,只看位置会在过冲顶点误判 */
 export function isSpringSettled(
   state: SpringState,
@@ -98,6 +128,7 @@ export function isSpringSettled(
 export function snapSpring(state: SpringState, target: number): SpringState {
   state.value = target
   state.velocity = 0
+  if (state.acceleration !== undefined) state.acceleration = 0
   return state
 }
 

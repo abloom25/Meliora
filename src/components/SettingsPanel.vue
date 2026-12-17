@@ -3,6 +3,7 @@
   import { storeToRefs } from 'pinia'
   import { computed } from 'vue'
   import type { BeatBuildStatus } from '../core/analysis/beat-timeline'
+  import { createThemeVariants, type ThemeVariants } from '../core/theme/palette'
   import { formatTrackDisplayTitle } from '../core/library/tracks'
   import type { LyricProviderSource, LyricStatus, SleepBoundary, Track } from '../core/types'
   import { useLibraryStore } from '../stores/library'
@@ -14,6 +15,9 @@
   import BeatAnalysisSettings from './BeatAnalysisSettings.vue'
   import EqualizerPanel from './EqualizerPanel.vue'
   import SettingsTabs from './SettingsTabs.vue'
+  import ButtonColorSettings from './ButtonColorSettings.vue'
+  import TextColorSettings from './TextColorSettings.vue'
+  import ColorStylePicker from './ColorStylePicker.vue'
   import SettingSlider from './SettingSlider.vue'
   import SettingToggleRow from './SettingToggleRow.vue'
   import SettingsSectionHeader from './SettingsSectionHeader.vue'
@@ -57,6 +61,20 @@
     'progressLyricPreview',
   ]
   const DISPLAY_KEYS: readonly ResettableSettingKey[] = ['autoHideChrome']
+  const textSections = [
+    {
+      key: 'metadataColors',
+      title: '歌曲信息配色',
+      label: '自定义歌曲信息颜色',
+      description: '歌名、歌手、专辑和播放时间',
+    },
+    {
+      key: 'lyricColors',
+      title: '歌词配色',
+      label: '自定义歌词颜色',
+      description: '已唱、当前、未唱、对唱、副歌词、翻译和音译',
+    },
+  ] as const
   const BACKGROUND_KEYS: readonly ResettableSettingKey[] = [
     'dynamicBackground',
     'beatFlash',
@@ -134,6 +152,7 @@
     playModeText: string
     sleepTimer: SleepTimerState
     capabilities: SettingsCapabilities
+    themeVariants?: ThemeVariants
     songInfo?: SongInfoState
     beatBuild?: BeatBuildStatus
     listeningStats?: ListeningStatsSummary
@@ -141,6 +160,10 @@
     getCalibrationLyrics?: () => LyricCalibrationContext | null
     getPlaybackState?: () => LyricPlaybackState
   }>()
+
+  const palettes = computed(
+    () => props.themeVariants ?? createThemeVariants({ r: 129, g: 216, b: 208 }),
+  )
 
   const LYRIC_SOURCE_LABELS: Record<LyricProviderSource, string> = {
     amll: 'AMLL 逐字歌词库',
@@ -532,7 +555,7 @@
         <SettingToggleRow
           v-model="settings.dynamicBackground"
           label="动态封面背景"
-          description="使用当前封面渲染背景"
+          description="开启时显示模糊封面，关闭后保留封面配色渐变"
         />
         <!-- 关掉封面背景后这两项没有作用对象,收起来而不是留一排拖不动结果的滑块 -->
         <Collapse :expanded="settings.dynamicBackground">
@@ -583,6 +606,65 @@
           />
         </Collapse>
       </section>
+    </template>
+    <template #colors="{ visited }">
+      <template v-if="visited">
+        <section class="settings-section color-section">
+          <SettingsSectionHeader
+            title="按钮配色"
+            resettable
+            @reset="store.resetSettings(['buttonColorEnabled', 'themeStyle', 'buttonColors'])"
+          />
+          <SettingToggleRow
+            v-model="settings.buttonColorEnabled"
+            label="自定义按钮颜色"
+            description="分别调整各组按钮的常态色和悬停色"
+          />
+          <Collapse :expanded="settings.buttonColorEnabled" unmount-on-hide>
+            <ButtonColorSettings :variants="palettes" />
+          </Collapse>
+        </section>
+        <section
+          v-for="section in textSections"
+          :key="section.key"
+          class="settings-section color-section"
+        >
+          <SettingsSectionHeader
+            :title="section.title"
+            resettable
+            @reset="store.resetSettings([section.key])"
+          />
+          <SettingToggleRow
+            v-model="settings[section.key].enabled"
+            :label="section.label"
+            :description="section.description"
+          />
+          <Collapse :expanded="settings[section.key].enabled" unmount-on-hide>
+            <TextColorSettings :group="section.key" :variants="palettes" />
+          </Collapse>
+        </section>
+        <section class="settings-section color-section">
+          <SettingsSectionHeader
+            title="进度条配色"
+            resettable
+            @reset="store.resetSettings(['progressColorEnabled', 'progressStyle'])"
+          />
+          <SettingToggleRow
+            v-model="settings.progressColorEnabled"
+            label="彩色进度条"
+            description="关闭时仅在智能混音过渡中使用主题色"
+          />
+          <Collapse :expanded="settings.progressColorEnabled">
+            <div class="progress-picker">
+              <ColorStylePicker
+                v-model="settings.progressStyle"
+                :variants="palettes"
+                target="progress"
+              />
+            </div>
+          </Collapse>
+        </section>
+      </template>
     </template>
     <template #more="{ visited }">
       <section class="settings-section">
@@ -694,6 +776,16 @@
   // 分组标题后的第一项不画分隔线
   .settings-section-header + * {
     border-top: 0;
+  }
+  .progress-picker {
+    padding: 0 14px 15px;
+  }
+  .color-section .settings-section-header {
+    padding-block: 9px 0;
+  }
+  .color-section > .setting-row {
+    padding-block: 6px 12px;
+    min-height: 48px;
   }
   .song-info-content {
     margin: 0;

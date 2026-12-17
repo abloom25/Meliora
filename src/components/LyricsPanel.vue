@@ -10,6 +10,7 @@
   } from '../services/lyrics'
   import { useSongLyricsPreferences } from '../composables/useSongLyricsPreferences'
   import { createLyricClock } from '../core/lyrics'
+  import { lyricLineColor } from '../core/theme/text'
   import type { LyricsDebugSnapshot } from '../core/diagnostics/lyrics-debug'
   import { listenMediaQuery } from '../platform/web/media-query'
   import { isApplePlatform } from '../platform/web/browser'
@@ -22,6 +23,7 @@
     createLyricWaitingTimeline,
     isLyricHarmonyOpen,
     isLyricLineCompleted,
+    lyricApproach,
     lyricTempoScale,
     lyricWordCharacters,
     sameLyricScene,
@@ -120,6 +122,7 @@
   let estimatedCharactersPerRow = 30
   // 场景按时间区间整体替换,保留快照引用即可跳过逐帧的活跃行集合比较。
   const scene = shallowRef<LyricScene>(emptyScene())
+  let scrollLead: number | null = null
   // 只在时间轴区间变化时更新，完成态不需要逐帧进入 Vue 响应式。
   const sceneTime = ref(0)
   const waitingInterval = shallowRef<LyricWaitingInterval | null>(null)
@@ -417,6 +420,11 @@
   /** 把当前场景交给引擎排版。面板不活跃时不动版面,重新活跃时会整体重排 */
   function applyScene(transition: LyricsTransition) {
     if (!props.active || status.value !== 'ready' || !isPanelMounted) return
+    const focus = props.sharing ? sharingAnchor.value : (scrollLead ?? scene.value.anchor)
+    const first = lines.value[focus]?.words?.[0]
+    const onset = first?.syllables?.[0]?.duration ?? first?.duration
+    const playback = readPlaybackState()
+    const rate = playback.playbackRate > 0 ? playback.playbackRate : 1
     engine.setScene(
       {
         background: backgroundFlags.value,
@@ -430,48 +438,79 @@
               ),
             }
           : {}),
-        focus: props.sharing ? sharingAnchor.value : scene.value.anchor,
+        focus,
+        // 快句第一字不能在整道牵引波后面等。只收紧阅读位置以上的错峰。
+        focusDelayMs: scrollLead !== null ? 40 : onset ? Math.min(60, (onset * 120) / rate) : 60,
         active: props.sharing ? [] : scene.value.highlighted,
-        playing: !props.sharing && readPlaybackState().playing,
+        playing: !props.sharing && playback.playing,
         waiting:
           waitingInterval.value && !props.sharing
             ? { nextAnchor: waitingInterval.value.nextAnchor }
             : undefined,
       },
       transition,
-      { follow: !userBrowsing.value && !props.sharing, budgetMs: scrollBudgetMs() },
+      {
+        follow: !userBrowsing.value && !props.sharing,
+        budgetMs: scrollBudgetMs(focus, playback.timeSeconds, rate),
+      },
     )
   }
 
   /** 距离下一句主行还剩多少毫秒,快段落里引擎据此压缩牵引波 */
-  function scrollBudgetMs(): number {
-    const anchor = scene.value.anchor
+  function scrollBudgetMs(anchor: number, time: number, rate: number): number {
     if (anchor < 0) return Number.POSITIVE_INFINITY
-    const time = readClock()
     for (let index = anchor + 1; index < lines.value.length; index += 1) {
       const line = lines.value[index]!
       if (!line.background && line.time !== null && line.time > time) {
-        return (line.time - time) * 1000
+        return ((line.time - time) * 1000) / rate
       }
     }
     return Number.POSITIVE_INFINITY
+  }
+
+  // 时间轴在两个边界之间复用场景，逐帧扫光时无需重复扫描声部与查询下一边界。
+  let cueCache: { scene: LyricScene; rate: number; cue: ReturnType<typeof lyricApproach> } | null =
+    null
+  function upcoming(time: number, current: LyricScene, rate: number) {
+    if (!animationEnabled() || props.sharing || userBrowsing.value || waitingInterval.value)
+      return null
+    if (cueCache?.scene === current && cueCache.rate === rate) return cueCache.cue
+    const cue = lyricApproach(lines.value, current, timeline.value.nextBoundary(time), rate)
+    cueCache = { scene: current, rate, cue }
+    return cue
   }
 
   /**
    * 按播放位置解析场景。场景没变时什么都不做(force 除外),
    * 变了就更新高亮、扫光绑定、快照,并让引擎按 transition 重新排版
    */
-  function syncScene(time: number, transition: LyricsTransition = 'spring', force = false) {
+  function syncScene(
+    time: number,
+    transition: LyricsTransition = 'spring',
+    force = false,
+    rate = readPlaybackState().playbackRate,
+  ) {
     const next = timeline.value.read(time)
     const waiting = waitingTimeline.value.read(time)?.interval ?? null
     const waitingChanged = waiting !== waitingInterval.value
     if (waitingChanged) waitingInterval.value = waiting
     const changed = !sameLyricScene(next, scene.value)
+    const cue = upcoming(time, next, rate)
+    // 暂停保留当前牵引位置，拖动进度后按新的歌词时间重新判断。
+    const approach =
+      cue &&
+      transition !== 'seek' &&
+      time >= cue.start &&
+      (scrollLead === cue.index || playbackRunning.value)
+        ? cue.index
+        : null
+    const approachChanged = scrollLead !== approach
+    scrollLead = approach
     if (next !== scene.value || force) {
       sceneTime.value = time
       scene.value = next
     }
-    if (!changed && !waitingChanged && !force) return
+    if (!changed && !waitingChanged && !approachChanged && !force) return
     lyricTempo.value = next.anchor < 0 ? 1 : lyricTempoScale(lines.value, next.anchor)
     if (changed) emitSnapshot()
     applyScene(transition)
@@ -508,6 +547,7 @@
       if (isPlaying.value) clock.resume(currentTime.value, performance.now())
       sceneTime.value = readClock()
       scene.value = timeline.value.read(sceneTime.value)
+      scrollLead = null
       waitingInterval.value = waitingTimeline.value.read(sceneTime.value)?.interval ?? null
       playbackRunning.value = readPlaybackState().playing
       lyricTempo.value =
@@ -572,6 +612,7 @@
     lyricPreferences.reportSource(null)
     keyboardIndex.value = null
     scene.value = emptyScene()
+    scrollLead = null
     sceneTime.value = 0
     waitingInterval.value = null
     playbackRunning.value = false
@@ -632,6 +673,9 @@
     scheduleDebug()
     if (!isPanelMounted || status.value !== 'ready' || !props.active || document.hidden) return
     const playback = sampled ?? readPlaybackState()
+    // 初次从暂停开始播放时还没有上一次采样，也要把静态排版切换到播放态。
+    const playingChanged =
+      playback.playing !== (previousPlayback?.state.playing ?? playbackRunning.value)
     playbackRunning.value = playback.playing && !playback.seeking
     const time = playback.timeSeconds
     const now = performance.now()
@@ -646,9 +690,8 @@
       (playback.seeking && (!previous?.state.seeking || time !== previous.state.timeSeconds)) ||
       (previous !== null &&
         (time < previous.state.timeSeconds - 0.05 || Math.abs(time - expected) > 0.6))
-    const playingChanged = previous !== null && playback.playing !== previous.state.playing
     previousPlayback = { state: { ...playback }, sampledAt: now }
-    syncScene(time, jumped ? 'seek' : 'spring', playingChanged || jumped)
+    syncScene(time, jumped ? 'seek' : 'spring', playingChanged || jumped, playback.playbackRate)
     const paint = () => {
       paintFrame = 0
       karaoke.ensure(scene.value.highlighted)
@@ -694,7 +737,9 @@
       renderFrame = frames.request('scene', renderTick)
       return
     }
+    const cue = upcoming(playback.timeSeconds, scene.value, playback.playbackRate)
     const boundaries = [
+      cue && cue.start > playback.timeSeconds ? cue.start : null,
       timeline.value.nextBoundary(playback.timeSeconds),
       waitingTimeline.value.nextBoundary(playback.timeSeconds),
     ].filter((boundary): boundary is number => boundary !== null)
@@ -1424,6 +1469,9 @@
               :data-lyric-index="index"
               :aria-label="`${index + 1} / ${displayedLines.length} ${[line.text, line.roman, line.translation].filter(Boolean).join(' ')}`"
               class="lyric-line"
+              :style="{
+                '--lyric-tone': lyricLineColor(line, activeSet.has(index), completedSet.has(index)),
+              }"
               :class="[
                 lineDistanceClass(index),
                 {
@@ -1588,6 +1636,7 @@
 
   .lyric-waiting {
     top: 0;
+    color: var(--song-lyric, white);
     right: 7%;
     left: 3%;
     z-index: 1;
@@ -1624,13 +1673,23 @@
     column-gap: var(--lyric-harmony-gap);
   }
 
+  // 滚动和原有逐字上浮都需要亚像素位移；静止的行不占用额外合成层。
+  .lyrics-viewport[data-lyric-moving] .lyric-line,
+  .lyrics-viewport[data-lyric-moving] .lyric-waiting,
+  .lyrics-panel:not(.paused, .browsing, .sharing, .animation-disabled)
+    .lyric-line[data-lyric-layered]
+    :is(.lyric-word, .lyric-char) {
+    will-change: transform;
+  }
+
   .lyric-line {
     --line-distance: 0;
-    /* 未激活行整行按 idle 色渲染:扫光进度恒为 1,只有激活行由 JS 每帧写入 */
+    /* 非当前行整行使用自己的颜色，逐字扫光只改变当前行已唱部分的宽度。 */
     --lyric-word-fill: 1;
     --lyric-word-edge: 0;
-    --lyric-fill: #fff;
-    --lyric-idle: #fff;
+    --lyric-fill: var(--lyric-tone, white);
+    --lyric-idle: var(--lyric-tone, white);
+    --lyric-unsung: var(--song-upcoming, white);
     --lyric-mask-idle: 0.36;
     /* 扫光前沿的柔化宽度,硬边会显得像进度条而不是"唱到这里" */
     --lyric-edge: 0.55em;
@@ -1697,7 +1756,7 @@
     &.distance-5 {
       --line-distance: 5;
     }
-    // 唱完后保留一层亮度；仍比正在唱的白色弱，不会与未唱的行一起骤暗。
+    // 已唱行比未唱行稍亮，继续沿用原本的距离衰减。
     &.completed {
       opacity: calc(0.46 - var(--line-distance) * 0.025);
     }
@@ -1706,8 +1765,7 @@
     }
 
     &.active {
-      --lyric-fill: #fff;
-      --lyric-idle: rgba(255, 255, 255, 0.36);
+      --lyric-idle: color-mix(in srgb, var(--lyric-unsung) 36%, transparent);
 
       opacity: 1;
       filter: blur(0);
@@ -1813,6 +1871,15 @@
       white-space: nowrap;
       overflow-wrap: normal;
     }
+  }
+
+  // 独立浮动的长音用遮罩扫亮，随原有进度从未唱色过渡到当前声部色。
+  .lyric-line.active .lyric-word.emphasized {
+    color: color-mix(
+      in srgb,
+      var(--lyric-unsung),
+      var(--lyric-fill) calc(var(--lyric-word-fill) * 100%)
+    );
   }
 
   .lyric-dim-word.emphasized.unbroken {
@@ -1934,6 +2001,7 @@
   }
 
   .lyric-roman {
+    color: var(--song-roman, white);
     margin-top: 0.16em;
     font-size: 0.56em;
     font-weight: 560;
@@ -1942,12 +2010,18 @@
   }
 
   .lyric-translation {
+    // 和原文共用行色与明暗衰减，仅高亮时切换到独立的翻译色。
+    transition: color calc(560ms * var(--lyric-tempo, 1)) cubic-bezier(0.22, 1, 0.36, 1);
     margin-top: 0.18em;
     font-size: 0.72em;
     font-weight: 590;
     line-height: 1.26;
     letter-spacing: -0.02em;
     opacity: 0.76;
+  }
+
+  .lyric-line.active .lyric-translation {
+    color: var(--song-translation, white);
   }
 
   .lyrics-panel.apple-font {
@@ -1986,7 +2060,8 @@
     }
 
     &.active {
-      --lyric-idle: #fff;
+      --lyric-idle: var(--lyric-fill);
+      --lyric-unsung: var(--lyric-fill);
       --lyric-mask-idle: 1;
     }
   }
@@ -2051,10 +2126,10 @@
   }
 
   .lyric-line[data-lyric-layered] {
-    --lyric-idle: rgba(255, 255, 255, 0.36);
+    --lyric-idle: color-mix(in srgb, var(--lyric-unsung) 36%, transparent);
 
     // Keep mask contrast fixed while opacity handles entering/leaving the active state.
-    transition-property: opacity, filter, text-shadow;
+    transition-property: --lyric-fill, opacity, filter, text-shadow;
 
     .lyric-original,
     .lyric-original-dim {
@@ -2079,7 +2154,7 @@
   }
 
   .lyrics-panel.browsing .lyric-line[data-lyric-layered] {
-    --lyric-idle: #fff;
+    --lyric-idle: var(--lyric-fill);
   }
 
   .sharing .lyric-original-dim {
@@ -2191,6 +2266,9 @@
 
   @media (prefers-contrast: more) {
     .lyric-line {
+      --lyric-unsung: white;
+      --lyric-fill: white;
+      --lyric-idle: white;
       --lyric-mask-idle: 0.62;
       opacity: 0.65;
       filter: blur(0);

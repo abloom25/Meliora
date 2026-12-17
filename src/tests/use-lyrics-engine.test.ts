@@ -7,6 +7,7 @@ import {
   type LyricsSceneInput,
 } from '../composables/useLyricsEngine'
 import { VirtualLyricLayout } from '../core/lyrics/virtual-layout'
+import { createSpringState, stepSmoothSpring, stepSpring } from '../core/motion/spring'
 
 // 视口 600px,锚点在 42% 处 = 252;行高 40、行距 30,行距 70 一行
 const VIEWPORT = 600
@@ -230,6 +231,28 @@ describe('useLyricsEngine', () => {
     vi.useRealTimers()
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+  })
+
+  it('keeps subpixel composition scoped to a moving viewport and releases it on stop', () => {
+    const { engine, viewport, wrapper } = createHarness(8)
+    const moving = () => viewport.hasAttribute('data-lyric-moving')
+    engine.setScene(sceneFor(8, 1), 'none', { follow: true })
+    expect(moving()).toBe(false)
+    engine.setScene(sceneFor(8, 2), 'spring', { follow: true })
+    runFrames(8)
+    expect(moving()).toBe(true)
+    engine.setScene(sceneFor(8, 3), 'spring', { follow: true })
+    expect(moving()).toBe(true)
+    runFrames(90)
+    expect(moving()).toBe(false)
+    engine.setScene(sceneFor(8, 4), 'seek', { follow: true })
+    expect(moving()).toBe(true)
+    engine.cancel()
+    expect(moving()).toBe(false)
+    engine.setScene(sceneFor(8, 5), 'spring', { follow: true })
+    expect(moving()).toBe(true)
+    wrapper.unmount()
+    expect(moving()).toBe(false)
   })
 
   it('places the focused line at the anchor and stacks the rest by pitch', () => {
@@ -600,22 +623,24 @@ describe('useLyricsEngine', () => {
     const beforeY = lines.map(lineY)
     const beforeScale = lines.map(lineScale)
     engine.setScene(sceneFor(20, 7), 'spring', { follow: true })
-    const positionStart = new Map<number, number>()
-    const scaleStart = new Map<number, number>()
-    for (let elapsed = 4; elapsed <= 200; elapsed += 4) {
+    // 可见区域中焦点排在第五个，152ms 的等待均分成四段。
+    // 两种曲线越过显示精度阈值的时间不同，直接核对从同一起点算出的位移和原版缩放。
+    const targets = engine.targets()
+    for (let elapsed = 4; elapsed <= 320; elapsed += 4) {
       runFrames(1, 4)
-      for (const index of [6, 7]) {
-        if (!positionStart.has(index) && Math.abs(lineY(lines[index]!) - beforeY[index]!) > 0.01)
-          positionStart.set(index, elapsed)
-        if (
-          !scaleStart.has(index) &&
-          Math.abs(lineScale(lines[index]!) - beforeScale[index]!) > 0.000001
-        )
-          scaleStart.set(index, elapsed)
+      for (const [index, delay] of [
+        [6, 114],
+        [7, 152],
+      ] as const) {
+        const dt = Math.max(0, elapsed - delay) / 1000
+        const position = createSpringState(beforeY[index]!)
+        const scale = createSpringState(beforeScale[index]!)
+        stepSmoothSpring(position, targets[index]!, 21, dt)
+        stepSpring(scale, index === 7 ? 1 : 0.97, { stiffness: 144, damping: 20.4 }, dt)
+        expect(lineY(lines[index]!)).toBeCloseTo(position.value, 2)
+        expect(lineScale(lines[index]!)).toBeCloseTo(scale.value, 5)
       }
     }
-    expect(scaleStart).toEqual(positionStart)
-    expect(scaleStart.size).toBe(2)
     runFrames(90)
     expect(lineScale(lines[6]!)).toBe(0.97)
     expect(lineScale(lines[7]!)).toBe(1)

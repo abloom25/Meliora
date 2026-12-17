@@ -4,6 +4,7 @@
   import ProgressControl from './ProgressControl.vue'
   import TransportButtons from './TransportButtons.vue'
   import type { LyricsSnapshot } from '../core/types'
+  import type { TextColorVariables } from '../core/theme/text'
 
   withDefaults(
     defineProps<{
@@ -13,17 +14,19 @@
       onNext: () => void
       onSeek: (time: number) => void
       lyricPreview?: LyricsSnapshot | null
+      textColors?: TextColorVariables
       previewEnabled?: boolean
     }>(),
     {
       variant: 'bar',
       lyricPreview: null,
+      textColors: undefined,
       previewEnabled: true,
     },
   )
 
   const store = usePlayerStore()
-  const { isPlaying } = storeToRefs(store)
+  const { isPlaying, settings } = storeToRefs(store)
 </script>
 
 <template>
@@ -31,6 +34,7 @@
     <div v-if="variant !== 'mini'" class="transport">
       <TransportButtons
         v-if="variant !== 'progress'"
+        :class="{ 'classic-buttons': !settings.buttonColorEnabled }"
         :variant="variant"
         :is-playing="isPlaying"
         :on-toggle="onToggle"
@@ -42,12 +46,14 @@
         :variant="variant === 'progress' ? 'progress' : 'page'"
         :on-seek="onSeek"
         :lyric-preview="lyricPreview"
+        :text-colors="textColors"
         :preview-enabled="previewEnabled"
       />
     </div>
 
     <TransportButtons
       v-else
+      :class="{ 'classic-buttons': !settings.buttonColorEnabled }"
       variant="mini"
       :is-playing="isPlaying"
       :on-toggle="onToggle"

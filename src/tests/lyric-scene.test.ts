@@ -5,6 +5,7 @@ import {
   isLyricLineCompleted,
   layoutLyricLines,
   lyricFocusOffset,
+  lyricApproach,
   lyricTempoScale,
   resolveLyricScene,
   sameLyricScene,
@@ -21,6 +22,33 @@ const duetLines: LyricLine[] = [
 ]
 
 describe('resolveLyricScene', () => {
+  it('prepares the next main line after harmony, respecting speed and duet ownership', () => {
+    const lines = [duetLines[0]!, { ...duetLines[2]!, endTime: 7.5 }, duetLines[3]!]
+    const timeline = createLyricTimeline(lines)
+    const cue = (time: number, rate = 1) =>
+      lyricApproach(lines, timeline.read(time), timeline.nextBoundary(time), rate)
+    expect(cue(7)).toBeNull()
+    expect(cue(7.6)).toEqual({ index: 2, start: 7.78 })
+    expect(cue(7.6, 2)).toEqual({ index: 2, start: 7.56 })
+    expect(cue(8)).toBeNull()
+    expect(lyricApproach(duetLines, resolveLyricScene(duetLines, 7.9), 8, 1)).toBeNull()
+  })
+
+  it('anticipates adjacent lines, limits the borrowed time and never skips overlapping vocals', () => {
+    function start(endTime: number, next: number) {
+      const lines = [
+        { time: 0, endTime, text: 'first' },
+        { time: next, endTime: 4, text: 'next' },
+      ]
+      const timeline = createLyricTimeline(lines)
+      return lyricApproach(lines, timeline.read(0.05), timeline.nextBoundary(0.05), 1)?.start
+    }
+    expect(start(2, 2)).toBeCloseTo(1.86)
+    expect(start(1.96, 2)).toBeCloseTo(1.84)
+    expect(start(0.2, 0.2)).toBeCloseTo(0.15)
+    expect(start(2.1, 2)).toBeUndefined()
+  })
+
   it('lights both voices of a duet and anchors on the earliest highlighted primary group', () => {
     const scene = resolveLyricScene(duetLines, 1)
     expect(scene.active).toEqual([0, 1])

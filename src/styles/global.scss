@@ -27,6 +27,70 @@
   initial-value: #a7e7e2;
 }
 
+// 旧组件使用 rgba(var(--accent-rgb), alpha)，让这组通道也跟随主题过渡。
+@property --accent-rgb {
+  syntax: '<number>#';
+  inherits: true;
+  initial-value: 129, 216, 208;
+}
+
+@property --theme-secondary {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: rgb(132 167 206);
+}
+
+@property --theme-ambient {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: rgb(29 37 41);
+}
+
+@property --theme-glow {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: rgb(92 204 198);
+}
+
+@property --button-ink {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: rgb(9 26 25);
+}
+
+@property --artwork-shade {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+@each $group in transport, actions, navigation {
+  @each $state in normal, hover {
+    @property --#{$group}-#{$state} {
+      syntax: '<color>';
+      inherits: true;
+      initial-value: rgb(239 241 244);
+    }
+  }
+}
+
+@each $stop in start, middle, end {
+  @property --progress-#{$stop} {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: rgb(255 255 255 / 0.74);
+  }
+}
+
+@each $role in title, artist, album, time, lyric, past, upcoming, duet, harmony, translation, roman
+{
+  @property --song-#{$role} {
+    syntax: '<color>';
+    inherits: true;
+    initial-value: white;
+  }
+}
+
 // 歌词行的两种文字色:--lyric-fill 是已唱部分,--lyric-idle 是未唱部分。
 // 注册成 <color> 才能让"当前行高亮"这个状态切换走 CSS 原生过渡;
 // 不支持 @property 的浏览器会直接跳变,但行的 opacity/blur 过渡仍在

@@ -414,6 +414,14 @@ describe('PlayerControls lyric preview', () => {
       { text: 'other voice', secondary: true, harmony: false },
       { text: 'ooh', secondary: false, harmony: true },
     ])
+    const colors = [...document.body.querySelectorAll<HTMLElement>('.lyric-preview-row')].map(
+      (row) => row.style.getPropertyValue('--lyric-tone'),
+    )
+    expect(colors).toEqual([
+      'var(--song-lyric, white)',
+      'var(--song-duet, white)',
+      'var(--song-harmony, white)',
+    ])
     // 罗马音与译文一并显示
     const bubble = document.body.querySelector('.lyric-preview-bubble')
     expect(bubble?.querySelector('.lyric-preview-roman')?.textContent).toContain('meinu boisu')
@@ -707,6 +715,30 @@ describe('PlayerControls lyric preview', () => {
     await waitPreviewFrame()
 
     expect(previewRows()).toEqual([{ text: 'Second line', secondary: false, harmony: false }])
+    wrapper.unmount()
+  })
+
+  it('keeps the fill boundary aligned with the pointer while the track duration changes', async () => {
+    const store = usePlayerStore()
+    store.duration = 100
+    store.currentTime = 25
+    const wrapper = mountProgressControls()
+    const range = wrapper.get<HTMLElement>('.range')
+    mockProgressRect(range.element)
+    const progress = () => range.element.style.getPropertyValue('--range-progress')
+    expect(progress()).toBe('25%')
+    dispatchPointerEvent(range.element, 'pointerdown', { clientX: 100, clientY: 120 })
+    store.duration = 200
+    await nextTick()
+    expect(progress()).toBe('50%')
+    expect(range.attributes('aria-valuemax')).toBe('100')
+    dispatchPointerEvent(range.element, 'pointermove', { clientX: 150, clientY: 120 })
+    await nextTick()
+    expect(progress()).toBe('75%')
+    dispatchPointerEvent(range.element, 'pointercancel')
+    await nextTick()
+    expect(progress()).toBe('12.5%')
+    expect(range.attributes('aria-valuemax')).toBe('200')
     wrapper.unmount()
   })
 

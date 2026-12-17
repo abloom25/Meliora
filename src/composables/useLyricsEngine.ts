@@ -4,6 +4,7 @@ import {
   createSpringState,
   isSpringSettled,
   snapSpring,
+  stepSmoothSpring,
   stepSpring,
   type SpringConfig,
   type SpringState,
@@ -58,6 +59,8 @@ export interface LyricsSceneInput {
   openHarmonies?: readonly number[]
   /** 锚点行,-1 表示还没开始唱 */
   focus: number
+  /** 起唱前或首音节内允许焦点行等待的毫秒数，下面的行保留完整错峰。 */
+  focusDelayMs?: number
   active?: readonly number[]
   /** 暂停时所有主行恢复原始大小；省略表示正在播放。 */
   playing?: boolean
@@ -96,12 +99,13 @@ export interface LyricsMeasureOptions {
 // 锚点行的中线落在视口这个比例处。Apple Music 把当前行放在偏上一点的位置,
 // 下方留给接下来要唱的几句
 export const LYRIC_ANCHOR_RATIO = 0.42
-// 自然频率 12 rad/s、阻尼比 0.85：主要行程在约半秒内完成，理论过冲小于 0.7%。
-// 留下轻微弹性，但避免到锚点后继续上下漂动。
-const FOLLOW_STIFFNESS = 144
-const FOLLOW_DAMPING_RATIO = 0.85
+// 行位移从零加速度起步，约 95ms 达到峰速，约 255ms 完成九成行程。
+// 只让滚动使用三阶曲线，缩放与重排沿用原来的二阶弹簧。
+const FOLLOW_FREQUENCY = 21
+const REFLOW_STIFFNESS = 144
+const SCALE_CONFIG = springConfig(144, 0.85, 1)
 // 极短歌词只适度提速，不能因剩余预算变成 1ms 就把弹簧拉硬几十倍。
-const MAX_BUDGET_FREQUENCY_BOOST = 1.35
+const MAX_BUDGET_FREQUENCY_BOOST = 1.22
 // 非法/过大的外部刚度配置仍需有界，避免一帧内完成几乎全部行程。
 const MAX_FOLLOW_FREQUENCY = 60
 const SEEK_STIFFNESS = 100
@@ -114,11 +118,11 @@ const BROWSE_STIFFNESS = 420
 const BROWSE_DAMPING_RATIO = 1
 // 逐行错峰的最长间隔,当前句与整道可见牵引波的最大等待时间。
 const DELAY_STEP_MS = 50
-const MAX_FOCUS_DELAY_MS = 160
-const MAX_WAVE_DELAY_MS = 420
-// 阶跃响应的峰值速度与 ω·位移 的比值(ζ = 0.85 时约 0.409，向上取整留余量)。
+const MAX_FOCUS_DELAY_MS = 152
+const MAX_WAVE_DELAY_MS = 360
+// 三阶临界阻尼的峰速出现在 ωt = 2，此时速度与 ω·位移 的比值是 2 / e²。
 // 相邻行的最大靠近量 ≈ 峰值速度 × 起步间隔,用它反推允许的间隔
-const PEAK_SPEED_RATIO = 0.42
+const PEAK_SPEED_RATIO = 2 * Math.exp(-2)
 // 视口上下各留这么多像素:落在这个范围里的行参与动画并保持渲染,之外的行隐藏
 const STAGE_MARGIN_PX = 160
 // 单次位移的动画行程上限(视口高度的倍数)。超出的部分直接就位,只牵引最后这一段
@@ -167,11 +171,6 @@ const HARMONY_CONFIG: SpringConfig = {
   damping: 2 * HARMONY_DAMPING_RATIO * Math.sqrt(HARMONY_STIFFNESS),
   mass: 1,
 }
-const SCALE_CONFIG: SpringConfig = {
-  stiffness: FOLLOW_STIFFNESS,
-  damping: 2 * FOLLOW_DAMPING_RATIO * Math.sqrt(FOLLOW_STIFFNESS),
-  mass: 1,
-}
 
 function springConfig(stiffness: number, dampingRatio: number, scale: number): SpringConfig {
   const scaled = stiffness * Math.max(0.1, scale)
@@ -199,14 +198,16 @@ export function useLyricsEngine(options: LyricsEngineOptions) {
   let browseOffset = 0
   let bounds: [number, number] = [0, 0]
   let flingVelocity = 0
-  let config = springConfig(FOLLOW_STIFFNESS, FOLLOW_DAMPING_RATIO, 1)
+  let config: SpringConfig & { followFrequency?: number } = springConfig(REFLOW_STIFFNESS, 1, 1)
   let frame = 0
+  let movingViewport: HTMLElement | null = null
   let lastFrameAt: number | null = null
   let publishedWindow = ''
   let mountTransition: LyricsTransition | 'reflow' = 'none'
   let mountDelta = 0
   let waveStartedAt = 0
   let waveStepMs = 0
+  let waveHeadStepMs = 0
   // 点与下一句共享行位移；仅对重排改变的间距单独保留位置和速度，避免 resize 先跳半个间距。
   const waitingHalfExtent = createSpringState(0, 0)
   let waitingHalfExtentTarget = 0
@@ -261,7 +262,7 @@ export function useLyricsEngine(options: LyricsEngineOptions) {
   function beginReflow(): void {
     mountTransition = 'reflow'
     mountDelta = 0
-    config = springConfig(FOLLOW_STIFFNESS, 1, boundedScale(FOLLOW_STIFFNESS))
+    config = springConfig(REFLOW_STIFFNESS, 1, boundedScale(REFLOW_STIFFNESS))
     retargetUniform()
   }
 
@@ -529,11 +530,16 @@ export function useLyricsEngine(options: LyricsEngineOptions) {
       cancelFrame(frame)
       frame = 0
     }
+    movingViewport?.removeAttribute('data-lyric-moving')
+    movingViewport = null
     lastFrameAt = null
   }
 
   function ensureLoop() {
     if (frame || !hasMotion()) return
+    // 只在牵引期间合成行位移，避免减速段的亚像素移动被字形栅格化取整。
+    movingViewport = options.getViewport() ?? null
+    movingViewport?.setAttribute('data-lyric-moving', '')
     // 从请求这一帧的时刻计时。首帧固定推进 1/60s 会让 120Hz 屏幕起步走双倍距离。
     lastFrameAt = performance.now()
     frame = requestFrame(tick)
@@ -577,7 +583,13 @@ export function useLyricsEngine(options: LyricsEngineOptions) {
         }
       }
       if (!isSpringSettled(motion.spring, motion.target)) {
-        if (motionDt > 0) stepSpring(motion.spring, motion.target, config, motionDt)
+        if (motionDt > 0) {
+          if (config.followFrequency !== undefined) {
+            stepSmoothSpring(motion.spring, motion.target, config.followFrequency, motionDt)
+          } else {
+            stepSpring(motion.spring, motion.target, config, motionDt)
+          }
+        }
         if (isSpringSettled(motion.spring, motion.target)) {
           snapSpring(motion.spring, motion.target)
           motion.moving = false
@@ -750,8 +762,7 @@ export function useLyricsEngine(options: LyricsEngineOptions) {
       const shift = motion.spring.value - motion.target
       let fresh = false
       if (!retained?.has(motion) && Math.abs(shift) > travel) {
-        motion.spring.value = motion.target + Math.sign(shift) * travel
-        motion.spring.velocity = 0
+        snapSpring(motion.spring, motion.target + Math.sign(shift) * travel)
         motion.moving = false
         fresh = true
       }
@@ -792,7 +803,7 @@ export function useLyricsEngine(options: LyricsEngineOptions) {
     const lastOrder = Math.max(0, ordered.length - 1)
 
     // 错峰间隔:相邻行的最大靠近量 ≈ 峰值速度 × 间隔,不得超过一个行距
-    const omega = Math.sqrt(config.stiffness / (config.mass ?? 1))
+    const omega = config.followFrequency ?? Math.sqrt(config.stiffness / (config.mass ?? 1))
     const peakSpeed = PEAK_SPEED_RATIO * omega * maxShift
     const allowance = Math.max(gaps.gap, 8)
     let stepMs =
@@ -804,16 +815,26 @@ export function useLyricsEngine(options: LyricsEngineOptions) {
       stepMs = Math.min(stepMs, (budgetMs * 0.5) / Math.max(1, lastOrder))
     }
     if (mountTransition === 'seek') stepMs = 0
-    if (retained) stepMs = waveStepMs
-    else {
+    let headStepMs = stepMs
+    if (retained) {
+      stepMs = waveStepMs
+      headStepMs = waveHeadStepMs
+    } else {
+      if (focusOrder && scene?.focusDelayMs !== undefined)
+        headStepMs = Math.min(stepMs, Math.max(0, scene.focusDelayMs) / focusOrder)
       waveStartedAt = performance.now()
       waveStepMs = stepMs
+      waveHeadStepMs = headStepMs
     }
     const elapsed = retained ? Math.max(0, performance.now() - waveStartedAt) : 0
 
     const delays = new Map<LineMotion, number>()
     for (const [position, entry] of ordered.entries()) {
-      delays.set(entry.motion, Math.max(0, position * stepMs - elapsed))
+      // 焦点下两行保留完整间隔，后面的行逐渐跟紧，避免下半屏拖着长尾。
+      const tail = Math.max(0, position - focusOrder - 2)
+      const after = Math.max(0, position - focusOrder) - tail + tail / (1 + 0.12 * tail)
+      const delay = Math.min(position, focusOrder) * headStepMs + after * stepMs
+      delays.set(entry.motion, Math.max(0, delay - elapsed))
     }
     // 舞台外那一圈:上方的跟最上面的可见行,下方的跟最下面的可见行
     const firstDelay = ordered.length ? delays.get(ordered[0]!.motion)! : 0
@@ -896,16 +917,14 @@ export function useLyricsEngine(options: LyricsEngineOptions) {
     }
     // 快段落只温和缩短响应；时间戳密集或较晚采样不代表应该突然改变手感。
     // 尚未走完的行程由下一句连同当前速度接管，而不是为赶预算一帧跳到终点。
-    const requestedScale = options.getSpringScale()
-    let frequency = Math.sqrt(
-      FOLLOW_STIFFNESS * (Number.isFinite(requestedScale) ? Math.max(0.1, requestedScale) : 1),
-    )
+    let frequency = FOLLOW_FREQUENCY * Math.sqrt(boundedScale(FOLLOW_FREQUENCY ** 2))
     if (Number.isFinite(budgetMs) && budgetMs > 0) {
-      const needed = 4 / (FOLLOW_DAMPING_RATIO * (budgetMs / 1000))
+      // 预算内尽量完成约 98% 的位移，同时给过密的时间戳保留速度上限。
+      const needed = 7500 / budgetMs
       frequency = Math.min(Math.max(frequency, needed), frequency * MAX_BUDGET_FREQUENCY_BOOST)
     }
-    const scale = Math.min(frequency, MAX_FOLLOW_FREQUENCY) ** 2 / FOLLOW_STIFFNESS
-    config = springConfig(FOLLOW_STIFFNESS, FOLLOW_DAMPING_RATIO, scale)
+    frequency = Math.min(frequency, MAX_FOLLOW_FREQUENCY)
+    config = { ...springConfig(REFLOW_STIFFNESS, 1, 1), followFrequency: frequency }
     retargetRows(budgetMs)
     ensureLoop()
   }

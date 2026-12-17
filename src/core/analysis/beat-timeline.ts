@@ -36,6 +36,9 @@ export interface BeatBuildStatus {
   availableSeconds?: number
   durationSeconds?: number
   completedRanges?: BeatTimeRange[]
+  /** 仅供显示的基础节拍，不能计入模型进度或用于恢复断点。 */
+  previewRanges?: BeatTimeRange[]
+  recovering?: boolean
   activeRange?: BeatTimeRange
   playbackSeconds?: number
   adjacent?: readonly BeatPreloadStatus[]

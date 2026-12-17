@@ -1,225 +1,257 @@
-/**
- * 主题色提取的纯算法实现：从 Uint8ClampedArray (RGBA) 提取主题色。
- * 不依赖任何 DOM API（Image / canvas），可在 Worker 中运行，也可在主线程兜底使用。
- */
+import { coverColors, type CoverColors } from './clusters'
+import { chroma, luminance, toLab, tone, type Lab, type RGB } from './oklab'
+
+export const THEME_SAMPLE_SIZE = 72
+export const THEME_STYLES = ['mono', 'natural', 'soft', 'balanced', 'colorful', 'contrast'] as const
+export type ThemeStyle = (typeof THEME_STYLES)[number]
+export const DEFAULT_THEME_STYLE: ThemeStyle = 'balanced'
+export type ThemeVariants = Record<ThemeStyle, ThemeColor>
+const NEUTRAL_CHROMA = 0.013
+// 在 OKLCH 中独立调节色度，避免靠降低亮度或透明度来柔化控件。
+const CHROMA_SCALE: Record<ThemeStyle, number> = {
+  mono: 1,
+  natural: 1,
+  soft: 0.36,
+  balanced: 0.6,
+  colorful: 0.8,
+  contrast: 1,
+}
 
 export interface ThemeColor {
   accent: string
   accentSoft: string
+  secondary: string
+  ambient: string
+  glow: string
+  onAccent: string
   rgb: string
+  /** 动态封面遮罩的不透明度增量。 */
+  shade: number
 }
 
-interface RGB {
-  r: number
-  g: number
-  b: number
+export function sanitizeThemeStyle(value: unknown): ThemeStyle {
+  return THEME_STYLES.find((style) => style === value) ?? DEFAULT_THEME_STYLE
 }
 
-const PALETTE_BUCKET_SIZE = 24
-
-function rgbToHsl({ r, g, b }: RGB) {
-  const red = r / 255
-  const green = g / 255
-  const blue = b / 255
-  const max = Math.max(red, green, blue)
-  const min = Math.min(red, green, blue)
-  const delta = max - min
-  let hue = 0
-
-  if (delta) {
-    if (max === red) hue = ((green - blue) / delta) % 6
-    else if (max === green) hue = (blue - red) / delta + 2
-    else hue = (red - green) / delta + 4
-    hue = Math.round(hue * 60)
-    if (hue < 0) hue += 360
-  }
-
-  const lightness = (max + min) / 2
-  const saturation = delta ? delta / (1 - Math.abs(2 * lightness - 1)) : 0
-  return { hue, saturation, lightness }
-}
-
-function hslToRgb(hue: number, saturation: number, lightness: number): RGB {
-  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation
-  const segment = hue / 60
-  const secondary = chroma * (1 - Math.abs((segment % 2) - 1))
-  let red = 0
-  let green = 0
-  let blue = 0
-
-  if (segment < 1) [red, green] = [chroma, secondary]
-  else if (segment < 2) [red, green] = [secondary, chroma]
-  else if (segment < 3) [green, blue] = [chroma, secondary]
-  else if (segment < 4) [green, blue] = [secondary, chroma]
-  else if (segment < 5) [red, blue] = [secondary, chroma]
-  else [red, blue] = [chroma, secondary]
-
-  const match = lightness - chroma / 2
+export function controlPalette(theme: ThemeColor, style: ThemeStyle) {
   return {
-    r: Math.round((red + match) * 255),
-    g: Math.round((green + match) * 255),
-    b: Math.round((blue + match) * 255),
+    white: 'rgb(239 241 244)',
+    primary: theme.accent,
+    secondary: theme.secondary,
+    highlight: style === 'colorful' ? theme.glow : theme.accentSoft,
   }
 }
 
-export function createThemeColor(color: RGB): ThemeColor {
-  const { hue, saturation, lightness } = rgbToHsl(color)
-  const resolvedSaturation = Math.max(0.28, Math.min(0.52, saturation * 0.76 + 0.08))
-  const resolvedLightness = Math.max(0.54, Math.min(0.66, 0.6 + (0.48 - lightness) * 0.16))
-  const accent = hslToRgb(hue, resolvedSaturation, resolvedLightness)
-  const soft = hslToRgb(
-    hue,
-    Math.max(0.2, resolvedSaturation * 0.62),
-    Math.min(0.78, resolvedLightness + 0.13),
+/** 全宽进度条和设置中的色带共享三个色标。未开启配色时保留经典半透明白色。 */
+export function progressColors(variants: ThemeVariants, style: ThemeStyle | null) {
+  if (!style) {
+    const white = 'rgb(255 255 255 / 0.56)'
+    return { start: white, middle: white, end: white }
+  }
+  const theme = variants[style]
+  const start = theme.accent
+  const end = style === 'colorful' ? theme.glow : theme.secondary
+  const middle = style === 'colorful' ? theme.secondary : `color-mix(in srgb, ${start}, ${end})`
+  return { start, middle, end }
+}
+
+function unit(value: number): number {
+  return Math.max(0, Math.min(1, value))
+}
+
+function spread(mask: number): number {
+  let occupied = 0
+  for (; mask; mask &= mask - 1) occupied++
+  return occupied / 16
+}
+
+function hueSimilarity(x: Lab, y: Lab): number {
+  return (x.a * y.a + x.b * y.b) / (chroma(x) * chroma(y))
+}
+
+interface RankedColor {
+  color: Lab
+  score: number
+}
+
+function rankColors({ colors, mean }: CoverColors): RankedColor[] {
+  // 不按明度删像素，夜景和浅色封面仍有机会保留色相。近灰不参与色相比较。
+  const tinted = colors.filter((color) => chroma(color) >= NEUTRAL_CHROMA)
+  return tinted
+    .map((color) => {
+      const coverage = color.weight / mean.weight
+      // 同色渐变可能分散在几个明度区间，共享一部分面积票数。
+      let support = 0
+      for (const other of tinted) {
+        if (hueSimilarity(color, other) > 0.91) support += other.weight / mean.weight
+      }
+      const area = 0.55 * coverage + 0.45 * support
+      const c = chroma(color)
+      const saturation = unit(c / 0.17)
+      const lightness = 1 - Math.abs(color.l - 0.63)
+      const distance = unit(Math.hypot(color.a - mean.a, color.b - mean.b) / 0.18)
+      const score =
+        0.35 * Math.sqrt(area) +
+        0.2 * saturation +
+        0.15 * lightness +
+        0.15 * Math.sqrt(spread(color.regions)) +
+        0.1 * distance +
+        0.05 * color.center
+
+      // 角落的小标志需要更大面积，少量压缩噪点不能借同色大块的权重胜出。
+      const minimum = 0.02 + 0.025 * (1 - color.center)
+      const confidence = unit((support - minimum) / 0.06) * unit(coverage / 0.025)
+      // 暖调人像常在中心形成多块相近的浅橙色，适当减小中心偏好，保留周围的配色。
+      const warmCenter =
+        color.a > 0 &&
+        color.b > color.a * 0.4 &&
+        color.b < color.a * 2.8 &&
+        color.l > 0.5 &&
+        c < 0.125
+      const bias = warmCenter ? 1 - 0.14 * unit((color.center - 0.65) / 0.25) : 1
+      return { color, score: score * confidence * bias }
+    })
+    .filter(({ score }) => score > 0)
+    .sort((x, y) => y.score - x.score)
+}
+
+// 同时避开已经选中的各个色相。只接受有足够画面支撑的颜色，避免放大边角噪声。
+function distinctColor(
+  ranked: RankedColor[],
+  selected: Lab[],
+  minAngle: number,
+  maxAngle = 180,
+): Lab | undefined {
+  let result: Lab | undefined
+  let best = 0
+  const threshold = 1 - Math.cos((minAngle * Math.PI) / 180)
+  const limit = 1 - Math.cos((maxAngle * Math.PI) / 180)
+  for (const candidate of ranked) {
+    if (candidate.score < ranked[0]!.score * 0.4) break
+    const difference = Math.min(
+      ...selected.map((color) => 1 - hueSimilarity(color, candidate.color)),
+    )
+    if (difference < threshold || difference > limit) continue
+    const score = candidate.score * Math.sqrt(difference)
+    if (score > best) {
+      best = score
+      result = candidate.color
+    }
+  }
+  return result
+}
+
+function rotate(source: Lab, degrees: number): Lab {
+  const angle = (degrees * Math.PI) / 180
+  return {
+    l: source.l,
+    a: source.a * Math.cos(angle) - source.b * Math.sin(angle),
+    b: source.a * Math.sin(angle) + source.b * Math.cos(angle),
+  }
+}
+
+function css({ r, g, b }: RGB): string {
+  return `rgb(${r} ${g} ${b})`
+}
+
+function buildTheme(
+  primary: Lab,
+  secondary: Lab,
+  glowSource: Lab,
+  base: Lab,
+  brightness: number,
+  style: ThemeStyle,
+): ThemeColor {
+  const shade = Math.max(-0.09, Math.min(0.16, (Math.sqrt(brightness) - 0.42) * 0.32))
+  const c = chroma(primary)
+  const neutral = c < NEUTRAL_CHROMA
+  const scale = CHROMA_SCALE[style]
+  const minChroma = style === 'contrast' ? 0.18 : style === 'colorful' ? 0.055 : 0
+  function intensity(source: Lab, gain: number, limit: number): number {
+    return neutral ? 0 : Math.max(minChroma, Math.min(limit, chroma(source) * gain) * scale)
+  }
+  const vivid = intensity(primary, 1.06 + 0.48 * (1 - primary.l), 0.21)
+  const ambient = tone(
+    base,
+    0.19 + base.l * 0.09,
+    neutral ? 0 : Math.min(0.068, chroma(base) * 0.7) * scale,
   )
+  const secondaryColor = tone(
+    secondary,
+    secondary === primary ? 0.66 : 0.69 + secondary.l * 0.09,
+    intensity(secondary, 1.24, 0.19),
+  )
+
+  // 以暗色面板和封面中段遮罩估算背景亮度，在映射到 sRGB 后再检查控件对比度。
+  const surface = Math.max(luminance(ambient), 0.035 + brightness * (0.3 - shade) ** 2)
+  let lightness = neutral ? 0.81 + primary.l * 0.055 : 0.71 + primary.l * 0.13
+  let accent = tone(primary, lightness, vivid)
+  while (lightness < 0.91 && (luminance(accent) + 0.05) / (surface + 0.05) < 4.5) {
+    lightness += 0.01
+    accent = tone(primary, lightness, vivid)
+  }
+  const soft = tone(primary, Math.min(0.95, lightness + 0.105), vivid * 0.56)
+  const glow = tone(glowSource, 0.745, intensity(glowSource, 1.55, 0.22))
+  const ink = tone(primary, 0.18, neutral ? 0 : Math.min(c * 0.4, 0.035))
   return {
-    accent: `rgb(${accent.r} ${accent.g} ${accent.b})`,
-    accentSoft: `rgb(${soft.r} ${soft.g} ${soft.b})`,
+    accent: css(accent),
+    accentSoft: css(soft),
     rgb: `${accent.r}, ${accent.g}, ${accent.b}`,
+    secondary: css(secondaryColor),
+    ambient: css(ambient),
+    glow: css(glow),
+    onAccent: css(ink),
+    shade,
   }
 }
 
-function colorBucketKey({ r, g, b }: RGB) {
-  return [
-    Math.round(r / PALETTE_BUCKET_SIZE),
-    Math.round(g / PALETTE_BUCKET_SIZE),
-    Math.round(b / PALETTE_BUCKET_SIZE),
-  ].join(':')
-}
-
-function relativeLuminance({ r, g, b }: RGB) {
-  const channel = (value: number) => {
-    const normalized = value / 255
-    return normalized <= 0.03928 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
+/** 同一份聚类生成全部预览，切换风格时不会再读图、聚类或等待 Worker。 */
+function makeVariants(
+  ranked: RankedColor[],
+  base: Lab,
+  mean: Lab,
+  brightness: number,
+): ThemeVariants {
+  const primary = ranked[0]?.color ?? { l: mean.l, a: 0, b: 0 }
+  const neutral = chroma(primary) < NEUTRAL_CHROMA
+  const alternate = distinctColor(ranked, [primary], 31)
+  const simple = alternate ?? primary
+  // 均衡优先使用封面中相近的第二色，有远色时也保留原配色。仅在缺色时补一个邻近色。
+  const balanced = distinctColor(ranked, [primary], 28, 80) ?? alternate ?? rotate(primary, 36)
+  // 多彩优先取真实的三个色相。遇到单色或双色封面，在空缺的一侧补色。
+  const second = distinctColor(ranked, [primary], 55) ?? rotate(primary, 56)
+  const direction = primary.a * second.b - primary.b * second.a
+  const third =
+    distinctColor(ranked, [primary, second], 48) ?? rotate(primary, direction < 0 ? 56 : -56)
+  // 只有显式选择撞色才为黑白封面着色。
+  const lead = neutral ? toLab({ r: 86, g: 163, b: 240 }) : primary
+  const opposite = distinctColor(ranked, [lead], 140) ?? rotate(lead, 180)
+  return {
+    mono: buildTheme(primary, primary, primary, primary, brightness, 'mono'),
+    natural: buildTheme(primary, simple, simple, base, brightness, 'natural'),
+    soft: buildTheme(primary, simple, simple, base, brightness, 'soft'),
+    balanced: buildTheme(primary, balanced, balanced, base, brightness, 'balanced'),
+    colorful: buildTheme(primary, second, third, base, brightness, 'colorful'),
+    contrast: buildTheme(lead, opposite, opposite, lead, brightness, 'contrast'),
   }
-  return channel(r) * 0.2126 + channel(g) * 0.7152 + channel(b) * 0.0722
 }
 
-function clamp(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, value))
+export function createThemeVariants(color: RGB): ThemeVariants {
+  const source = toLab(color)
+  const ranked = chroma(source) >= NEUTRAL_CHROMA ? [{ color: source, score: 1 }] : []
+  return makeVariants(ranked, source, source, luminance(color))
 }
 
-function colorDistance(first: RGB, second: RGB) {
-  const redMean = (first.r + second.r) / 2
-  const red = first.r - second.r
-  const green = first.g - second.g
-  const blue = first.b - second.b
-  return Math.sqrt(
-    (2 + redMean / 256) * red * red + 4 * green * green + (2 + (255 - redMean) / 256) * blue * blue,
-  )
-}
-
-/**
- * 从 ImageData 风格的像素数据（RGBA, Uint8ClampedArray）提取主题色。
- * width / height 用于像素位置加权（中心区域更重要）。
- */
-export function extractThemeColorFromPixels(
+/** Worker 和主线程共用。只有无有效像素才返回 null，黑白封面也有自己的主题。 */
+export function extractThemeVariantsFromPixels(
   pixels: Uint8ClampedArray | Uint8Array,
   width: number,
   height: number,
-): ThemeColor | null {
-  const palette = new Map<
-    string,
-    {
-      color: RGB
-      count: number
-      saturation: number
-      lightness: number
-      luminance: number
-      weight: number
-    }
-  >()
-
-  for (let index = 0; index < pixels.length; index += 4) {
-    const alpha = pixels[index + 3] ?? 0
-    if (alpha < 180) continue
-    const pixelIndex = index / 4
-    const x = pixelIndex % width
-    const y = Math.floor(pixelIndex / width)
-    const color = {
-      r: pixels[index] ?? 0,
-      g: pixels[index + 1] ?? 0,
-      b: pixels[index + 2] ?? 0,
-    }
-    const { saturation, lightness } = rgbToHsl(color)
-    const luminance = relativeLuminance(color)
-    if (lightness < 0.12 || lightness > 0.88 || saturation < 0.08) continue
-
-    const centerX = Math.abs((x + 0.5) / width - 0.5) * 2
-    const centerY = Math.abs((y + 0.5) / height - 0.5) * 2
-    const centerWeight = 1 - clamp((centerX * centerX + centerY * centerY) / 1.7, 0, 0.58)
-    const lightnessWeight = 1 - clamp(Math.abs(lightness - 0.48) / 0.42, 0, 0.78)
-    const saturationWeight = clamp(saturation, 0.16, 0.68)
-    const luminanceWeight = 1 - clamp(Math.abs(luminance - 0.28) / 0.34, 0, 0.72)
-    const weight =
-      centerWeight *
-      (0.48 + lightnessWeight * 0.52) *
-      (0.54 + saturationWeight * 0.78) *
-      (0.64 + luminanceWeight * 0.36)
-
-    const key = colorBucketKey(color)
-    const bucket = palette.get(key)
-    if (bucket) {
-      bucket.color.r += color.r * weight
-      bucket.color.g += color.g * weight
-      bucket.color.b += color.b * weight
-      bucket.count += 1
-      bucket.saturation += saturation
-      bucket.lightness += lightness
-      bucket.luminance += luminance
-      bucket.weight += weight
-    } else {
-      palette.set(key, {
-        color: { r: color.r * weight, g: color.g * weight, b: color.b * weight },
-        count: 1,
-        saturation,
-        lightness,
-        luminance,
-        weight,
-      })
-    }
-  }
-
-  let best: RGB | null = null
-  let bestScore = -1
-  const buckets = [...palette.values()]
-  const totalWeight = buckets.reduce((sum, bucket) => sum + bucket.weight, 0)
-  const average = buckets.reduce<RGB>(
-    (sum, bucket) => ({
-      r: sum.r + bucket.color.r,
-      g: sum.g + bucket.color.g,
-      b: sum.b + bucket.color.b,
-    }),
-    { r: 0, g: 0, b: 0 },
+): ThemeVariants | null {
+  const cover = coverColors(pixels, width, height)
+  if (!cover) return null
+  const base = cover.colors.reduce((largest, color) =>
+    color.weight > largest.weight ? color : largest,
   )
-  if (totalWeight) {
-    average.r /= totalWeight
-    average.g /= totalWeight
-    average.b /= totalWeight
-  }
-
-  for (const bucket of buckets) {
-    if (!bucket.weight) continue
-    const color = {
-      r: Math.round(bucket.color.r / bucket.weight),
-      g: Math.round(bucket.color.g / bucket.weight),
-      b: Math.round(bucket.color.b / bucket.weight),
-    }
-    const saturation = bucket.saturation / bucket.count
-    const lightness = bucket.lightness / bucket.count
-    const luminance = bucket.luminance / bucket.count
-    const coverage = totalWeight ? bucket.weight / totalWeight : 0
-    const distinctness = totalWeight ? clamp(colorDistance(color, average) / 180, 0, 1) : 0
-    const score =
-      Math.sqrt(coverage) * 1.7 +
-      Math.min(saturation, 0.7) * 0.95 +
-      (1 - Math.abs(lightness - 0.48)) * 0.72 +
-      (1 - Math.abs(luminance - 0.28)) * 0.42 +
-      distinctness * 0.26
-    if (score > bestScore) {
-      best = color
-      bestScore = score
-    }
-  }
-  return best ? createThemeColor(best) : null
+  return makeVariants(rankColors(cover), base, cover.mean, cover.luminance)
 }

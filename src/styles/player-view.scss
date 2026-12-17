@@ -1,16 +1,21 @@
+@use './player-buttons' as buttons;
+
 .app-shell {
   position: relative;
   min-height: 100svh;
   overflow: hidden;
   isolation: isolate;
 }
-// 支持 @property 时,:root 的 transition 会被 .app-shell 的 inline style(--accent)覆盖失效。
-// 在 .app-shell 自身声明同名 transition,让 inline style 的 --accent/--accent-soft 变化也走 CSS 原生过渡。
-// 仅在支持 @property 时挂载该 class;不支持时 useThemeAccent 走 JS 逐帧动画,加 transition 会拖尾。
+// 播放器内联变量覆盖 :root 继承，整套颜色与遮罩在同一处过渡。JS 降级路径不重复过渡。
 .app-shell.css-theme-transition {
-  transition:
-    --accent 0.72s cubic-bezier(0.16, 1, 0.3, 1),
-    --accent-soft 0.72s cubic-bezier(0.16, 1, 0.3, 1);
+  transition-property:
+    --accent, --accent-soft, --accent-rgb, --theme-secondary, --theme-ambient, --theme-glow,
+    --button-ink, --artwork-shade, --transport-normal, --transport-hover, --actions-normal,
+    --actions-hover, --navigation-normal, --navigation-hover, --progress-start, --progress-middle,
+    --progress-end, --song-title, --song-artist, --song-album, --song-time, --song-lyric,
+    --song-past, --song-upcoming, --song-duet, --song-harmony, --song-translation, --song-roman;
+  transition-duration: 720ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 .artwork-background,
 .background-overlay {
@@ -18,6 +23,17 @@
   inset: -9%;
   z-index: -2;
   pointer-events: none;
+  // 初值放在样式表里，运行时的内联值仅由节拍渲染器写入。
+  --beat-level: 0;
+  --beat-sustain: 0;
+  // 保持重拍的峰值，稍微抬高弱拍。延音只补充峰值以下的空间。
+  --beat-amount: calc(
+    var(--beat-brightness) *
+      (
+        var(--beat-level) * (1.4 - 0.4 * var(--beat-level)) + 0.22 * var(--beat-sustain) *
+          (1 - var(--beat-level))
+      )
+  );
 }
 // Canvas 就绪后撤掉 CSS 滤镜层;不支持 Canvas filter 或加载失败时保留原背景兜底。
 .artwork-background {
@@ -26,10 +42,7 @@
   background-color: rgb(14 14 14);
   // 弱音先有色彩，重音才明显收紧模糊。只混合两张已绘好的图，不逐帧改滤镜。
   // 强度可调到 0.65，曲线在整个范围内递增并为最强拍保留余量。
-  --artwork-mix: calc(
-    var(--beat-level) * (0.65 + 0.35 * var(--beat-level)) * var(--beat-brightness) *
-      (2.35 - 1.5 * var(--beat-brightness))
-  );
+  --artwork-mix: calc(var(--beat-amount) * (2.35 - 1.5 * var(--beat-brightness)));
 }
 .artwork-background::before,
 .artwork-background::after {
@@ -41,7 +54,7 @@
   background-size: cover;
 }
 .artwork-background::before {
-  filter: blur(var(--background-blur)) saturate(var(--background-saturation));
+  filter: var(--artwork-base-filter);
   opacity: 0.72;
 }
 .artwork-background::after {
@@ -52,12 +65,6 @@
 .artwork-background:has(.canvas-ready)::before,
 .artwork-background:has(.canvas-ready)::after {
   display: none;
-}
-.beat-active .artwork-background {
-  --artwork-will-change: opacity;
-}
-.beat-active .artwork-background::after {
-  will-change: opacity;
 }
 .artwork-bg-swap-enter-active,
 .artwork-bg-swap-leave-active {
@@ -81,62 +88,94 @@
 }
 .background-overlay {
   z-index: -1;
-  --beat-amount: calc((var(--beat-level) + var(--beat-sustain) * 0.3) * var(--beat-brightness));
+  // 亮封面增加遮罩，暗封面多保留细节。底部给进度条和播控留足对比度。
   background: linear-gradient(
     180deg,
-    rgba(12, 12, 12, 0.5),
-    rgba(12, 12, 12, 0.7) 42%,
-    rgba(10, 10, 10, 0.9)
+    rgb(12 12 12 / calc(0.51 + var(--artwork-shade))),
+    rgb(12 12 12 / calc(0.7 + var(--artwork-shade))) 42%,
+    rgb(10 10 10 / calc(0.89 + var(--artwork-shade) * 0.35))
   );
 }
-// 只减淡中性遮罩，让封面自身的颜色透出来。逐帧只改透明度，渐变无需重绘。
-@media (prefers-reduced-motion: no-preference) {
-  .beat-active:not(.background-disabled) .background-overlay {
-    opacity: calc(1 - var(--beat-amount) * 0.18);
-    will-change: opacity;
-  }
-}
-// 关掉动态封面后保留原来的主题色背景和光晕，光晕位于静态渐变上方。
-.background-disabled .background-overlay::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  --glow-center: rgba(var(--accent-rgb), 0.4);
-  --glow-edge: rgba(var(--accent-rgb), 0.16);
-  @supports (color: hsl(from red h s l)) {
-    --glow-center: hsl(from var(--accent) h 76% 53% / 0.4);
-    --glow-edge: hsl(from var(--accent) h 68% 49% / 0.16);
-  }
-  background:
-    radial-gradient(ellipse 60% 65% at 24% 28%, var(--glow-center), transparent 100%),
-    radial-gradient(ellipse 46% 58% at 84% 76%, var(--glow-edge), transparent 100%);
-  opacity: var(--beat-amount);
-  transform: scale(calc(1 + var(--beat-level) * 0.035));
-  transform-origin: 26% 30%;
-  transition: background 0.46s ease;
-}
-.beat-active.background-disabled .background-overlay::before {
-  will-change: opacity, transform;
-}
+// 背景保留封面原有的均衡色调，按钮配色不影响底图。
 .background-overlay::after {
   content: '';
   position: absolute;
   inset: 0;
+  opacity: 0.34;
+  background: var(--theme-ambient);
+  background:
+    radial-gradient(
+      ellipse 54% 65% at 24% 27%,
+      color-mix(in srgb, var(--accent) 32%, transparent),
+      transparent
+    ),
+    radial-gradient(
+      ellipse 53% 59% at 76% 77%,
+      color-mix(in srgb, var(--theme-secondary) 31%, transparent),
+      transparent
+    ),
+    linear-gradient(
+      145deg,
+      color-mix(in srgb, var(--theme-ambient) 40%, transparent),
+      transparent 85%
+    );
+  transition: opacity 520ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+// 色光缓慢移动，清晰度和局部亮度由真实节拍控制。封面和文字不跟随缩放。
+@keyframes ambient-drift {
+  0% {
+    transform: translate(-4%, 2%) scale(1.04);
+  }
+  50% {
+    transform: translate(3%, -4%) scale(1.1);
+  }
+  100% {
+    transform: translate(5%, 4%) scale(1.03);
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (prefers-contrast: no-preference) {
+  .app-shell:not(.background-disabled) .background-overlay::after {
+    animation: ambient-drift 26s ease-in-out infinite alternate;
+    animation-play-state: paused;
+  }
+  .app-shell.background-moving .background-overlay::after {
+    animation-play-state: running;
+  }
+}
+.background-overlay::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   opacity: 0;
   background:
-    radial-gradient(circle at 22% 18%, rgba(var(--accent-rgb), 0.22), transparent 42%),
-    radial-gradient(circle at 80% 78%, rgba(var(--accent-rgb), 0.1), transparent 46%),
-    linear-gradient(145deg, color-mix(in srgb, var(--accent) 10%, #242428), #101012 72%);
-  transition:
-    opacity 0.52s ease,
-    background 0.52s ease;
+    radial-gradient(ellipse 42% 54% at 24% 34%, var(--accent), transparent),
+    radial-gradient(ellipse 38% 51% at 82% 60%, var(--theme-glow), transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .beat-active .artwork-background {
+    --artwork-will-change: opacity;
+  }
+  .beat-active .artwork-background::after {
+    will-change: opacity;
+  }
+  .beat-active:not(.background-disabled) .background-overlay {
+    opacity: calc(1 - var(--beat-amount) * 0.1);
+    will-change: opacity;
+  }
+  .beat-active .background-overlay::before {
+    opacity: calc(var(--beat-amount) * 0.24);
+    will-change: opacity;
+  }
+  .beat-active.background-disabled .background-overlay::before {
+    opacity: calc(var(--beat-amount) * 0.34);
+  }
 }
 .background-disabled .artwork-background {
   opacity: 0;
 }
 .background-disabled .background-overlay {
-  background: linear-gradient(180deg, rgba(12, 12, 14, 0.58), rgba(10, 10, 12, 0.92));
+  background: linear-gradient(145deg, var(--theme-ambient), rgb(14 14 14) 85%);
 }
 // 节奏闪光单独关闭:封面亮层与光晕层都不渲染,合成层随之回收
 .beat-disabled .artwork-background {
@@ -147,7 +186,7 @@
   display: none;
 }
 .background-disabled .background-overlay::after {
-  opacity: 1;
+  opacity: 0.64;
 }
 .topbar {
   position: fixed;
@@ -234,28 +273,36 @@
   place-items: center;
   border: 0;
   border-radius: 50%;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.82);
   cursor: pointer;
   transition:
-    color 0.32s ease,
-    background 0.32s ease;
+    color 180ms ease,
+    background-color 180ms ease;
 }
-.nav-button:hover,
-.bar-actions button:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
+.nav-button {
+  @include buttons.group(navigation);
 }
-.nav-button.active {
-  color: rgba(255, 255, 255, 0.94);
-  background: rgba(var(--accent-rgb), 0.14);
+.bar-actions,
+.dock-actions,
+.mobile-control-actions {
+  @include buttons.group(actions);
 }
-.nav-button:disabled {
-  color: rgba(255, 255, 255, 0.24);
-  cursor: default;
+.app-shell:not(.classic-buttons) {
+  .nav-button,
+  .bar-actions button,
+  .dock-actions button,
+  .mobile-control-actions button {
+    @include buttons.icon-button;
+  }
 }
-.nav-button:disabled:hover {
-  background: transparent;
+.app-shell.classic-buttons {
+  .nav-button {
+    @include buttons.classic-tool(0.82, 0.1, 14%, 0.24);
+  }
+  .bar-actions button,
+  .dock-actions button,
+  .mobile-control-actions button {
+    @include buttons.classic-tool(0.72, 0.09, 12%, 0.22);
+  }
 }
 .source-warning {
   margin-right: 8px;
@@ -349,7 +396,7 @@
 .primary-meta h1 {
   overflow: visible;
   margin: 0;
-  color: #fff;
+  color: var(--song-title, white);
   font-size: clamp(1.44rem, 2.2vw, 2rem);
   font-weight: 730;
   letter-spacing: -0.045em;
@@ -360,7 +407,7 @@
 .primary-meta p {
   overflow: hidden;
   margin: 12px 0 0;
-  color: rgba(255, 255, 255, 0.58);
+  color: color-mix(in srgb, var(--song-artist, white) 58%, transparent);
   font-size: 0.92rem;
   font-weight: 520;
   line-height: 1.35;
@@ -372,7 +419,7 @@
   display: block;
   overflow: hidden;
   margin-top: 3px;
-  color: var(--text-subtle);
+  color: color-mix(in srgb, var(--song-album, white) 43%, transparent);
   font-size: clamp(0.72rem, 1vw, 0.82rem);
   line-height: 1.3;
   text-overflow: ellipsis;
@@ -401,7 +448,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: rgba(255, 255, 255, 0.68);
+  color: color-mix(in srgb, var(--song-title, white) 68%, transparent);
   font-size: 0.48em;
   font-weight: 650;
   letter-spacing: -0.02em;
@@ -571,32 +618,15 @@
   place-items: center;
   border: 0;
   border-radius: 50%;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.72);
   cursor: pointer;
   transition:
     color 0.18s ease,
-    background 0.18s ease,
+    background-color 0.18s ease,
     transform 0.18s ease;
 }
-.dock-actions button:hover,
-.mobile-control-actions button:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.09);
-}
-.dock-actions button:active,
-.mobile-control-actions button:active {
+.dock-actions button:active:not(:disabled),
+.mobile-control-actions button:active:not(:disabled) {
   transform: scale(0.92);
-}
-.dock-actions button.active,
-.mobile-control-actions button.active {
-  color: rgba(255, 255, 255, 0.94);
-  background: rgba(var(--accent-rgb), 0.12);
-}
-.dock-actions button:disabled,
-.mobile-control-actions button:disabled {
-  color: rgba(255, 255, 255, 0.22);
-  cursor: default;
 }
 .bar-track {
   display: flex;
@@ -653,12 +683,12 @@
   white-space: nowrap;
 }
 .bar-copy strong {
-  color: #fff;
+  color: var(--song-title, white);
   font-size: 0.7rem;
   font-weight: 590;
 }
 .bar-copy small {
-  color: var(--text-subtle);
+  color: color-mix(in srgb, var(--song-artist, white) 43%, transparent);
   font-size: 0.61rem;
 }
 .bar-actions {
@@ -666,10 +696,6 @@
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
-}
-.bar-actions button.active {
-  color: rgba(255, 255, 255, 0.94);
-  background: rgba(var(--accent-rgb), 0.12);
 }
 .drawer-backdrop {
   position: fixed;
@@ -759,6 +785,7 @@
   white-space: nowrap;
 }
 .drawer-mini-player strong {
+  color: color-mix(in srgb, var(--song-title, white) 90%, transparent);
   font-size: 0.7rem;
 }
 .mini-title {
@@ -766,8 +793,11 @@
   min-width: 0;
 }
 .drawer-mini-player small {
-  color: var(--text-subtle);
+  color: color-mix(in srgb, var(--song-artist, white) 43%, transparent);
   font-size: 0.61rem;
+}
+.drawer-mini-player .album-name {
+  color: color-mix(in srgb, var(--song-album, white) 43%, transparent);
 }
 .settings-drawer {
   top: 72px;
@@ -1824,7 +1854,13 @@
 
 @media (prefers-contrast: more) {
   .background-overlay {
-    background-color: rgba(0, 0, 0, 0.36);
+    background-color: rgba(0, 0, 0, 0.48);
+  }
+  .background-overlay::before {
+    display: none;
+  }
+  .background-disabled .background-overlay::after {
+    opacity: 0.5;
   }
   .artwork-frame .artwork-glow {
     display: none;
