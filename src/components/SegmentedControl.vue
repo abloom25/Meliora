@@ -130,7 +130,7 @@
   .indicator {
     position: absolute;
     pointer-events: none;
-    border-radius: 9px;
+    border-radius: calc(9px * var(--player-control-scale, 1));
     background: color-mix(in srgb, var(--accent) 20%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
   }
@@ -145,7 +145,7 @@
     min-height: 30px;
     padding: 3px 6px;
     border: 0;
-    border-radius: 9px;
+    border-radius: calc(9px * var(--player-control-scale, 1));
     color: var(--text-muted);
     background: transparent;
     font: inherit;

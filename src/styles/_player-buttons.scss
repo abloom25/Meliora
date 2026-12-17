@@ -14,15 +14,27 @@
   background-color: color-mix(in srgb, var(--button-hover) 15%, transparent);
 }
 
-@mixin icon-selected {
-  color: color-mix(in srgb, var(--button-normal) 62%, white);
-  background-color: color-mix(in srgb, var(--button-normal) 20%, transparent);
+@mixin action-selected-icon {
+  svg {
+    stroke-width: 2.35;
+  }
 }
 
-@mixin icon-button {
+@mixin icon-selected($group: null) {
+  @if $group == actions {
+    color: color-mix(in srgb, var(--button-normal) 42%, white);
+    background-color: color-mix(in srgb, var(--button-normal) 9%, transparent);
+    @include action-selected-icon;
+  } @else {
+    color: color-mix(in srgb, var(--button-normal) 62%, white);
+    background-color: color-mix(in srgb, var(--button-normal) 20%, transparent);
+  }
+}
+
+@mixin icon-button($group: null) {
   @include icon-normal;
   &.active:not(:disabled) {
-    @include icon-selected;
+    @include icon-selected($group);
   }
   @media (hover: hover) {
     &:hover:not(:disabled) {

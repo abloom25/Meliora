@@ -1725,7 +1725,7 @@
       position: absolute;
       inset: -0.2em -0.36em;
       z-index: -1;
-      border-radius: 10px;
+      border-radius: var(--player-card-radius, 10px);
       background: rgba(255, 255, 255, 0);
       opacity: 0;
       content: '';

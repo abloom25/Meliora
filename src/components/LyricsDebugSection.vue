@@ -432,7 +432,7 @@
     margin-top: 7px;
     padding: 6px 10px;
     border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 8px;
+    border-radius: calc(8px * var(--player-control-scale, 1));
     background: rgba(255, 255, 255, 0.04);
     color: var(--text-muted);
     font: inherit;

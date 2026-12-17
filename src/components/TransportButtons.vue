@@ -117,7 +117,17 @@
       }
     }
     &.is-page {
-      --button-normal: rgb(255 255 255 / 0.86);
+      --button-normal: rgb(255 255 255 / 0.92);
+
+      .control-button {
+        color: rgb(255 255 255 / 0.84);
+        opacity: 1;
+        &:hover,
+        &:focus-visible,
+        &:active {
+          color: white;
+        }
+      }
     }
     &.is-vertical {
       --button-normal: rgb(255 255 255 / 0.9);
@@ -143,14 +153,14 @@
   .control-button {
     width: 34px;
     height: 32px;
-    border-radius: 50%;
+    border-radius: var(--player-button-radius, 50%);
   }
 
   .play-button {
     @include buttons.play-normal;
     width: 38px;
     height: 38px;
-    border-radius: 50%;
+    border-radius: var(--player-button-radius, 50%);
     box-shadow: inset 0 1px rgba(255, 255, 255, 0.38);
 
     @media (hover: hover) {
@@ -167,7 +177,7 @@
   .mini-play {
     width: 36px;
     height: 36px;
-    border-radius: 50%;
+    border-radius: var(--player-button-radius, 50%);
   }
 
   .transport-buttons.is-bar {
@@ -176,17 +186,23 @@
 
   .transport-buttons.is-page {
     order: 2;
-    gap: clamp(24px, 7vw, 42px);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    justify-items: center;
+    width: var(--mobile-button-row, 100%);
+    gap: 0;
   }
 
   .transport-buttons.is-page .play-button {
-    width: 58px;
-    height: 58px;
+    width: clamp(56px, 7.5svh, 64px);
+    height: auto;
+    aspect-ratio: 1;
+    box-shadow: none;
   }
 
   .transport-buttons.is-page .control-button {
-    width: 46px;
-    height: 46px;
+    width: 48px;
+    height: 48px;
   }
 
   .transport-buttons.is-vertical {
@@ -209,22 +225,6 @@
 
     &:focus-visible {
       outline-offset: 4px;
-    }
-  }
-
-  @media (max-width: 720px) {
-    .transport-buttons.is-page {
-      width: 100%;
-      justify-content: center;
-      gap: clamp(34px, 12vw, 56px);
-      padding: 0 10px;
-    }
-  }
-
-  @media (max-width: 420px) {
-    .transport-buttons.is-page {
-      gap: clamp(28px, 10vw, 42px);
-      padding: 0;
     }
   }
 </style>

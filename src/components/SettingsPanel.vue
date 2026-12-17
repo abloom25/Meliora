@@ -4,6 +4,7 @@
   import { computed } from 'vue'
   import type { BeatBuildStatus } from '../core/analysis/beat-timeline'
   import { createThemeVariants, type ThemeVariants } from '../core/theme/palette'
+  import { CORNER_LIMITS } from '../core/theme/corners'
   import { formatTrackDisplayTitle } from '../core/library/tracks'
   import type { LyricProviderSource, LyricStatus, SleepBoundary, Track } from '../core/types'
   import { useLibraryStore } from '../stores/library'
@@ -61,6 +62,13 @@
     'progressLyricPreview',
   ]
   const DISPLAY_KEYS: readonly ResettableSettingKey[] = ['autoHideChrome']
+  const cornerControls = [
+    { key: 'cover', label: '封面圆角', unit: '%', initial: 9 },
+    { key: 'button', label: '按钮圆角', unit: '%', initial: 50 },
+    { key: 'progress', label: '进度条圆角', unit: '%', initial: 50 },
+    { key: 'panel', label: '面板圆角', unit: 'px', initial: 26 },
+    { key: 'card', label: '卡片圆角', unit: 'px', initial: 20 },
+  ] as const
   const textSections = [
     {
       key: 'metadataColors',
@@ -551,6 +559,36 @@
           />
         </div>
       </section>
+      <section class="settings-section corner-settings">
+        <SettingsSectionHeader
+          title="圆角"
+          resettable
+          @reset="store.resetSettings(['cornerRadii'])"
+        />
+        <SettingSlider
+          v-for="{ key, label, unit, initial } in cornerControls"
+          :key="key"
+          :label="label"
+          :model-value="settings.cornerRadii[key] ?? initial"
+          :value-text="
+            settings.cornerRadii[key] === null ? '自动' : `${settings.cornerRadii[key]}${unit}`
+          "
+          :min="0"
+          :max="CORNER_LIMITS[key]"
+          @update:model-value="settings.cornerRadii[key] = $event"
+        >
+          <template #icon>
+            <span
+              class="corner-sample"
+              :class="key"
+              :style="{
+                '--sample-radius': (settings.cornerRadii[key] ?? initial) / CORNER_LIMITS[key],
+              }"
+              aria-hidden="true"
+            />
+          </template>
+        </SettingSlider>
+      </section>
       <section class="settings-section">
         <SettingsSectionHeader
           title="背景"
@@ -817,7 +855,7 @@
     overflow: hidden;
     margin-top: 12px;
     border: 1px solid rgba(255, 255, 255, 0.11);
-    border-radius: 22px;
+    border-radius: var(--player-card-radius, 22px);
     corner-shape: squircle;
     background: rgba(255, 255, 255, 0.075);
     box-shadow: inset 0 1px rgba(255, 255, 255, 0.045);
@@ -831,6 +869,29 @@
   // 分组标题后的第一项不画分隔线
   .settings-section-header + * {
     border-top: 0;
+  }
+  .corner-settings .setting-group {
+    padding-block: 9px;
+  }
+  .corner-sample {
+    display: block;
+    width: 20px;
+    height: 20px;
+    border: 1px solid rgb(255 255 255 / 60%);
+    border-radius: calc(10px * var(--sample-radius));
+    background: color-mix(in srgb, var(--accent) 40%, transparent);
+    &.progress {
+      height: 8px;
+      border-radius: calc(4px * var(--sample-radius));
+    }
+    &.panel {
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+    &.card {
+      height: 15px;
+      border-radius: calc(6px * var(--sample-radius));
+    }
   }
   .progress-picker {
     padding: 0 14px 15px;
@@ -929,7 +990,7 @@
   .song-info-timing {
     flex: 0 0 auto;
     padding: 2px 6px;
-    border-radius: 6px;
+    border-radius: var(--player-card-radius, 6px);
     background: rgba(255, 255, 255, 0.08);
     color: var(--text-muted);
     font-size: 0.6rem;
@@ -971,7 +1032,7 @@
     gap: 7px;
     padding: 10px 14px;
     border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 14px;
+    border-radius: calc(14px * var(--player-control-scale, 1));
     corner-shape: squircle;
     background: rgba(var(--accent-rgb), 0.16);
     color: var(--accent);
@@ -1046,13 +1107,13 @@
     display: flex;
     flex-shrink: 0;
     padding: 3px;
-    border-radius: 12px;
+    border-radius: calc(12px * var(--player-control-scale, 1));
     background: rgb(255 255 255 / 6%);
     button {
       min-height: 32px;
       padding: 0 12px;
       border: 0;
-      border-radius: 9px;
+      border-radius: calc(9px * var(--player-control-scale, 1));
       background: transparent;
       color: var(--text-muted);
       font: inherit;
@@ -1070,7 +1131,7 @@
   .value-button {
     padding: 7px 10px;
     border: 0;
-    border-radius: 12px;
+    border-radius: calc(12px * var(--player-control-scale, 1));
     corner-shape: squircle;
     background: rgba(var(--accent-rgb), 0.12);
     color: rgba(255, 255, 255, 0.9);
@@ -1081,7 +1142,7 @@
   @media (max-width: 720px) {
     .settings-section {
       margin-top: 9px;
-      border-radius: 20px;
+      border-radius: var(--player-card-radius, 20px);
     }
     .song-info-content {
       padding: 4px 12px 13px;
@@ -1109,7 +1170,7 @@
   @media (max-width: 360px), (max-height: 700px) and (max-width: 720px) {
     .settings-section {
       margin-top: 7px;
-      border-radius: 18px;
+      border-radius: var(--player-card-radius, 18px);
     }
     .song-info-content {
       padding: 4px 10px 11px;

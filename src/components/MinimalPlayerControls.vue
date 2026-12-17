@@ -154,7 +154,7 @@
     padding: 0;
     place-items: center;
     border: 0;
-    border-radius: 50%;
+    border-radius: var(--player-button-radius, 50%);
     color: color-mix(in srgb, var(--button-normal) 80%, white);
     background: transparent;
     cursor: pointer;

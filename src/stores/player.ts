@@ -11,6 +11,7 @@ import { DEFAULT_LIORA_STYLE, sanitizeLioraStyle } from '../core/analysis/liora'
 import { DEFAULT_THEME_STYLE, sanitizeThemeStyle } from '../core/theme/palette'
 import { sanitizeTextColors } from '../core/theme/text'
 import { sanitizeButtonColors } from '../core/theme/buttons'
+import { sanitizeCornerRadii } from '../core/theme/corners'
 import {
   PLAYBACK_SESSION_KEY,
   canResumePlayback,
@@ -46,6 +47,7 @@ const defaultSettings: PlayerSettings = {
   themeStyle: DEFAULT_THEME_STYLE,
   buttonColorEnabled: false,
   buttonColors: sanitizeButtonColors(),
+  cornerRadii: sanitizeCornerRadii(),
   metadataColors: sanitizeTextColors('metadataColors'),
   lyricColors: sanitizeTextColors('lyricColors'),
   progressColorEnabled: false,
@@ -104,6 +106,7 @@ export function migrateSettings(saved: SavedPlayerSettings): PlayerSettings {
       defaultSettings.buttonColorEnabled,
     ),
     buttonColors: sanitizeButtonColors(input.buttonColors),
+    cornerRadii: sanitizeCornerRadii(input.cornerRadii),
     metadataColors: sanitizeTextColors('metadataColors', input.metadataColors),
     lyricColors: sanitizeTextColors('lyricColors', input.lyricColors),
     progressColorEnabled: sanitizeBoolean(
@@ -198,7 +201,7 @@ function loadSettings(): PlayerSettings {
     const saved = JSON.parse(settingsStore().getItem(SETTINGS_KEY) || '{}') as SavedPlayerSettings
     return migrateSettings(saved)
   } catch {
-    return { ...defaultSettings }
+    return migrateSettings({})
   }
 }
 

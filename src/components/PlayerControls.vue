@@ -106,7 +106,7 @@
       display: flex;
       min-width: 0;
       max-width: none;
-      gap: 20px;
+      gap: clamp(12px, 2.2svh, 22px);
     }
   }
 
@@ -123,18 +123,6 @@
       width: 100%;
       max-width: none;
       flex: none;
-    }
-  }
-
-  @media (max-width: 720px) {
-    .controls--page .transport {
-      gap: clamp(16px, 2.8svh, 24px);
-    }
-  }
-
-  @media (max-width: 420px) {
-    .controls--page .transport {
-      gap: 13px;
     }
   }
 </style>

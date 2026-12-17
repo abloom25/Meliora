@@ -32,7 +32,7 @@
     flex: none;
     place-items: center;
     overflow: hidden;
-    border-radius: 9px;
+    border-radius: var(--player-cover-radius, 9px);
     background: linear-gradient(145deg, rgba(var(--accent-rgb), 0.22), rgba(255, 255, 255, 0.06));
     color: var(--text-muted);
   }

@@ -10,6 +10,7 @@ import {
 } from '../composables/usePreloadPool'
 import { usePlayerStore } from '../stores/player'
 import type { PlayerSettings, Track } from '../core/types'
+import { sanitizeCornerRadii } from '../core/theme/corners'
 import { createWebAudioBackend } from '../platform/web/audio-backend'
 import type { AudioChannel } from '../core/audio/backend'
 import { loadTrackLyrics, registerTrackLyrics } from '../services/lyrics'
@@ -38,6 +39,7 @@ const defaultSettings: PlayerSettings = {
   flowBrightness: 1,
   themeStyle: 'colorful',
   buttonColorEnabled: false,
+  cornerRadii: sanitizeCornerRadii(),
   metadataColors: { enabled: false, style: 'balanced', tones: {} },
   lyricColors: { enabled: false, style: 'balanced', tones: {} },
   progressColorEnabled: false,

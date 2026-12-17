@@ -215,7 +215,7 @@
   }
   button {
     border: 0;
-    border-radius: 8px;
+    border-radius: calc(8px * var(--player-control-scale, 1));
     background: transparent;
     color: rgba(255, 255, 255, 0.65);
     cursor: pointer;

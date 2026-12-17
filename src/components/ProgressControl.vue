@@ -2,6 +2,7 @@
   import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
   import { storeToRefs } from 'pinia'
   import { usePlayerStore } from '../stores/player'
+  import { usePlayerCorners } from '../composables/usePlayerCorners'
   import { wordEdgeSoftness, wordFillProgress } from '../core/lyrics'
   import {
     createLyricTimeline,
@@ -53,6 +54,7 @@
   )
 
   const store = usePlayerStore()
+  const corners = usePlayerCorners()
   const { currentTime, duration, settings, activeMix } = storeToRefs(store)
   const draftTime = ref<number | null>(null)
   const previewTime = ref<number | null>(null)
@@ -638,7 +640,7 @@
         ref="previewBubble"
         class="lyric-preview-bubble"
         :class="[`scroll-${previewScrollDirection}`, { held: previewHeld }]"
-        :style="[textColors, previewStyle]"
+        :style="[textColors, previewStyle, corners]"
         aria-hidden="true"
       >
         <div class="lyric-preview-content">
@@ -718,7 +720,7 @@
   }
 
   .time {
-    color: color-mix(in srgb, var(--song-time, white) 58%, transparent);
+    color: color-mix(in srgb, var(--song-time, white) 72%, transparent);
     font-size: 0.82rem;
     font-weight: 580;
     line-height: 1;
@@ -748,7 +750,7 @@
     height: 28px;
     align-items: center;
     margin: 0;
-    border-radius: 99px;
+    border-radius: calc(var(--track-height) * var(--player-progress-roundness, 0.5));
     background: transparent;
     cursor: pointer;
     touch-action: none;
@@ -761,7 +763,7 @@
       left: 0;
       height: var(--track-height);
       overflow: hidden;
-      border-radius: 99px;
+      border-radius: inherit;
       background: rgba(255, 255, 255, 0.19);
       transform: translateY(-50%);
       transition:
@@ -827,7 +829,7 @@
     overflow: hidden;
     padding: 0;
     border: 1px solid rgba(255, 255, 255, 0.13);
-    border-radius: 12px;
+    border-radius: var(--player-card-radius, 12px);
     background: rgba(42, 41, 45, 0.62);
     box-shadow:
       0 12px 38px rgba(0, 0, 0, 0.28),
@@ -1041,13 +1043,16 @@
 
   @media (max-width: 720px) {
     .progress-row.is-page {
-      gap: 7px;
-      font-size: 0.67rem;
+      gap: 0;
+      color: color-mix(in srgb, var(--song-time, white) 70%, transparent);
+      font-size: 0.75rem;
+      font-weight: 540;
+      line-height: 1.2;
     }
 
     .progress-row.is-page .range {
       --track-height: 11px;
-      height: 36px;
+      height: 44px;
     }
 
     .progress-row.is-page:hover .range,
@@ -1058,16 +1063,10 @@
 
     .progress-row.is-page .range .range-track {
       background: rgba(255, 255, 255, 0.22);
-      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.16);
     }
   }
 
   @media (max-width: 420px) {
-    .progress-row.is-page {
-      gap: 5px;
-      font-size: 0.64rem;
-    }
-
     .progress-row.is-page:hover .range,
     .progress-row.is-page .range:focus-visible,
     .progress-row.is-page .range:active {

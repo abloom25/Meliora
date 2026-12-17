@@ -16,7 +16,7 @@
   }
   .settings-loading span {
     height: 34px;
-    border-radius: 8px;
+    border-radius: var(--player-card-radius, 8px);
     background: rgba(255, 255, 255, 0.07);
     animation: settings-pulse 1.4s ease-in-out infinite alternate;
   }

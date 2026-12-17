@@ -206,7 +206,7 @@
     height: 28px;
     margin-top: 12px;
     padding: 0;
-    border-radius: 99px;
+    border-radius: calc(7px * var(--player-progress-roundness, 0.5));
     background: transparent;
     cursor: pointer;
     touch-action: none;
@@ -220,7 +220,7 @@
     left: 0;
     height: 7px;
     overflow: hidden;
-    border-radius: 99px;
+    border-radius: inherit;
     background: rgba(255, 255, 255, 0.18);
     transform: translateY(-50%);
   }

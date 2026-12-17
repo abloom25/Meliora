@@ -36,9 +36,13 @@ export function createFlowMotion(trackId = '') {
       const bass = gate * (sub * 0.6 + low * 0.4)
       const body = unit(signal.sustain * 0.85 + bass * 0.45 + mid * gate * 0.3)
       const light = gate * (high * 0.6 + air * 0.4)
-      state.pulse = follow(state.pulse, gain * unit(signal.level + bass * 0.18), dt, 0.022, 0.23)
+      // 分析器已经按拍长做过衰减。这里只缓和帧间跳变，避免连续鼓点连成常亮。
+      // 低频给已有的重音加力，持续的低音本身只推动底色。
+      const accent = unit(signal.level * (1 + 0.25 * bass))
+      const pulseGain = gain * (1 + 0.45 * (1 - gain))
+      state.pulse = follow(state.pulse, pulseGain * accent, dt, 0.014, 0.068)
       state.energy = follow(state.energy, gain * body, dt, 0.85, 1.65)
-      state.sheen = follow(state.sheen, gain * light, dt, 0.12, 0.54)
+      state.sheen = follow(state.sheen, gain * light, dt, 0.055, 0.18)
     }
     velocity = speed * (1 + state.energy * 1.6)
     state.time += dt * velocity

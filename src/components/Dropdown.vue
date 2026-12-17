@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+  import { usePlayerCorners } from '../composables/usePlayerCorners'
 
   const props = withDefaults(defineProps<{ teleport?: boolean; label?: string }>(), {
     teleport: false,
@@ -7,6 +8,7 @@
   })
   const emit = defineEmits<{ 'update:open': [open: boolean] }>()
   const open = ref(false)
+  const corners = usePlayerCorners()
   const rootRef = ref<HTMLElement | null>(null)
   const menuRef = ref<HTMLElement | null>(null)
   const position = ref({
@@ -184,7 +186,7 @@
           ref="menuRef"
           class="dropdown-menu"
           :class="{ 'dropdown-menu-floating': teleport }"
-          :style="teleport ? position : undefined"
+          :style="teleport ? [position, corners] : undefined"
           role="menu"
           :aria-label="label"
           tabindex="-1"
@@ -206,9 +208,9 @@
   }
   .dropdown-menu {
     --dropdown-motion-duration: 320ms;
-    --dropdown-radius: 20px;
+    --dropdown-radius: var(--player-panel-radius, 20px);
     --dropdown-padding: 6px;
-    --dropdown-item-radius: calc(var(--dropdown-radius) - var(--dropdown-padding));
+    --dropdown-item-radius: max(0px, var(--dropdown-radius) - var(--dropdown-padding));
     position: absolute;
     top: calc(100% + 6px);
     left: 0;

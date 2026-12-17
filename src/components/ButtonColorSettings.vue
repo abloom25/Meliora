@@ -73,7 +73,7 @@
             :key="state"
             aria-hidden="true"
             class="sample"
-            :class="[state, group === 'transport' ? 'play' : 'icon']"
+            :class="[state, group === 'transport' ? 'play' : 'icon', group]"
           >
             <component
               :is="group === 'transport' && state === 'selected' ? Pause : groups[group].icon"
@@ -153,7 +153,7 @@
     &:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: -2px;
-      border-radius: 9px;
+      border-radius: calc(9px * var(--player-control-scale, 1));
     }
     .chevron {
       color: var(--text-muted);
@@ -167,14 +167,17 @@
     place-items: center;
     width: 27px;
     height: 27px;
-    border-radius: 50%;
+    border-radius: var(--player-button-radius, 50%);
     &.icon {
       @include buttons.icon-normal;
       &.hover {
         @include buttons.icon-hover;
       }
-      &.selected {
+      &.navigation.selected {
         @include buttons.icon-selected;
+      }
+      &.actions.selected {
+        @include buttons.icon-selected(actions);
       }
     }
     &.play {
@@ -199,11 +202,11 @@
   .tone-options {
     padding: 2px;
     background: rgb(0 0 0 / 0.14);
-    border-radius: 11px;
+    border-radius: calc(11px * var(--player-control-scale, 1));
     i {
       width: 8px;
       height: 8px;
-      border-radius: 50%;
+      border-radius: var(--player-button-radius, 50%);
     }
   }
   .tone-row .tone-options button {

@@ -1062,7 +1062,7 @@
     gap: 5px;
     min-block-size: 30px;
     border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 8px;
+    border-radius: calc(8px * var(--player-control-scale, 1));
     padding: 5px 8px;
     background: rgba(255, 255, 255, 0.04);
     color: var(--text-muted);
@@ -1089,7 +1089,7 @@
   }
   .debug-chart {
     position: relative;
-    border-radius: 8px;
+    border-radius: var(--player-card-radius, 8px);
     background: rgba(255, 255, 255, 0.025);
   }
   .debug-chart svg {
@@ -1206,7 +1206,7 @@
     position: absolute;
     inset: 5px 0;
     overflow: hidden;
-    border-radius: 3px;
+    border-radius: calc(6px * var(--player-progress-roundness, 0.5));
     background: rgba(255, 255, 255, 0.08);
   }
   .debug-timeline-rail > span {
@@ -1312,7 +1312,7 @@
     gap: 9px;
     block-size: 43px;
     padding-inline: 6px;
-    border-radius: 5px;
+    border-radius: var(--player-card-radius, 5px);
   }
   .debug-queue-row.is-current {
     background: rgba(255, 255, 255, 0.075);

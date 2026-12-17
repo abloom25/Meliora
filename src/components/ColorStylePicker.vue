@@ -84,7 +84,7 @@
   }
   .palette-options {
     padding: 3px;
-    border-radius: 12px;
+    border-radius: calc(12px * var(--player-control-scale, 1));
     background: rgb(0 0 0 / 0.14);
   }
   .palette-picker .palette-options button {
@@ -99,11 +99,11 @@
     gap: 2px;
     width: min(100%, 36px);
     height: 8px;
-    border-radius: 8px;
+    border-radius: calc(8px * var(--player-progress-roundness, 0.5));
   }
   .theme-preview i {
     width: 8px;
-    border-radius: 50%;
+    border-radius: var(--player-button-radius, 50%);
   }
   @container (max-width: 17rem) {
     .palette-picker .palette-options {

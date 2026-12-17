@@ -157,7 +157,7 @@
   button {
     min-height: 44px;
     border: 0;
-    border-radius: 12px;
+    border-radius: calc(12px * var(--player-control-scale, 1));
     corner-shape: squircle;
     padding: 8px 12px;
     background: transparent;

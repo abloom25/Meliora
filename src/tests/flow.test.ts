@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createBeatEnvelope } from '../core/analysis/beat-envelope'
 import { blendFlowCovers, coverProgress, createFlowMotion } from '../core/motion/flow'
 import { createBeatVisualRenderer } from '../platform/web/beat-visuals'
 
@@ -43,6 +44,45 @@ describe('flow motion', () => {
     motion.advance(1, 2, 0.65, idle)
     motion.advance(1, 0, 0, idle)
     expect(motion.state).toEqual({ time: 3, pulse: 0, energy: 0, sheen: 0 })
+  })
+
+  it.each([30, 20, 12])('separates 120 BPM kicks at default intensity and %i fps', (fps) => {
+    // 分析器每秒采样 60 次，渲染帧可能恰好落在鼓点之后。
+    const stride = 60 / fps
+    for (let phase = 0; phase < stride; phase++) {
+      const envelope = createBeatEnvelope()
+      const motion = createFlowMotion()
+      for (let frame = 0; frame < 90; frame++) {
+        const level = envelope.update({
+          power: frame % 30 === 0 ? 1 : 0,
+          dtSeconds: 1 / 60,
+          nowMs: 1 + (frame * 1000) / 60,
+          periodMs: 500,
+          rate: 1,
+        })
+        if (frame % stride !== phase) continue
+        motion.advance(1 / fps, 1, 0.28, { level, sustain: 0, bands: [] })
+        if (frame % 30 === phase) expect(motion.state.pulse).toBeGreaterThan(0.3)
+        if ((frame % 30) + stride >= 30) expect(motion.state.pulse).toBeLessThan(0.07)
+      }
+    }
+  })
+
+  it('keeps bass motion independent of short accents and lets treble glints fade', () => {
+    const beat = createFlowMotion()
+    const bass = createFlowMotion()
+    const bed = { level: 0, sustain: 0.8, bands: [1, 1, 0, 0, 0] }
+    beat.advance(0.1, 1, 0.28, { ...bed, level: 1, bands: [1, 1, 0, 1, 1] })
+    bass.advance(0.1, 1, 0.28, bed)
+    expect(bass.state.pulse).toBe(0)
+    expect(bass.state.energy).toBeGreaterThan(0)
+    expect(beat.state.time).toBe(bass.state.time)
+    const glint = beat.state.sheen
+    expect(glint).toBeGreaterThan(0)
+    for (let i = 0; i < 9; i++) beat.advance(1 / 30, 1, 0.28, bed)
+    expect(beat.state.pulse).toBeLessThan(0.01)
+    expect(beat.state.sheen).toBeLessThan(glint * 0.25)
+    expect(beat.state.energy).toBeGreaterThan(bass.state.energy)
   })
 
   it('uses fast attacks for beats, slower sustained motion and distinct treble glints', () => {

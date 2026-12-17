@@ -386,6 +386,52 @@ describe('SettingsPanel', () => {
     expect(songInfo.findAll('.song-info-row').map((row) => row.element)).toEqual(rows)
   })
 
+  it('previews all five corner controls in appearance and restores the adaptive values', async () => {
+    const { wrapper, store } = mountPanel()
+    try {
+      await wrapper.findAll('[role="tab"]')[2]!.trigger('click')
+      const corners = sectionByTitle(wrapper, '圆角')!
+      const sliders = corners.findAll('[role="slider"]')
+      expect(sliders.map((slider) => slider.attributes('aria-valuetext'))).toEqual([
+        '自动',
+        '50%',
+        '50%',
+        '自动',
+        '自动',
+      ])
+      await sliders[0]!.trigger('keydown', { key: 'End' })
+      await sliders[1]!.trigger('keydown', { key: 'Home' })
+      await sliders[2]!.trigger('keydown', { key: 'PageDown' })
+      await sliders[3]!.trigger('keydown', { key: 'End' })
+      await sliders[4]!.trigger('keydown', { key: 'Home' })
+      expect(store.settings.cornerRadii).toEqual({
+        cover: 50,
+        button: 0,
+        progress: 40,
+        panel: 40,
+        card: 0,
+      })
+      expect(
+        corners
+          .get<HTMLElement>('.corner-sample.cover')
+          .element.style.getPropertyValue('--sample-radius'),
+      ).toBe('1')
+      expect(sliders[3]!.attributes('aria-valuetext')).toBe('40px')
+      const reset = corners.get('.section-reset')
+      await reset.trigger('click')
+      await reset.trigger('click')
+      expect(store.settings.cornerRadii).toEqual({
+        cover: null,
+        button: 50,
+        progress: 50,
+        panel: null,
+        card: null,
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('adjusts rhythm intensity without overwriting the resting blur or saturation', async () => {
     const { wrapper, store } = mountPanel()
     const background = sectionByTitle(wrapper, '背景')!

@@ -105,7 +105,7 @@
     overflow: hidden;
     margin-top: 12px;
     border: 1px solid rgba(255, 255, 255, 0.11);
-    border-radius: 22px;
+    border-radius: var(--player-card-radius, 22px);
     corner-shape: squircle;
     background: rgba(255, 255, 255, 0.075);
     box-shadow: inset 0 1px rgba(255, 255, 255, 0.045);

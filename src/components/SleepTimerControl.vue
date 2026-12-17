@@ -124,7 +124,7 @@
   .sleep-modes {
     margin-top: 12px;
     padding: 3px;
-    border-radius: 12px;
+    border-radius: calc(12px * var(--player-control-scale, 1));
     background: rgba(255, 255, 255, 0.06);
   }
   .sleep-policy {
@@ -143,7 +143,7 @@
     flex-shrink: 0;
     padding: 6px 8px;
     border: 0;
-    border-radius: 8px;
+    border-radius: calc(8px * var(--player-control-scale, 1));
     color: var(--text);
     background: rgba(var(--accent-rgb), 0.12);
     font: inherit;

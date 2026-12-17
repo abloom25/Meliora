@@ -1,4 +1,8 @@
 <script setup lang="ts">
+  import { usePlayerCorners } from '../composables/usePlayerCorners'
+
+  const corners = usePlayerCorners()
+
   defineProps<{
     message: string
     messageId?: number
@@ -21,6 +25,7 @@
         v-if="message"
         :key="messageId ?? message"
         class="app-toast"
+        :style="corners"
         :class="[type || 'info', position || 'top']"
         :role="type === 'error' ? 'alert' : 'status'"
         :aria-live="type === 'error' ? 'assertive' : 'polite'"
@@ -44,7 +49,7 @@
     max-width: min(520px, calc(100vw - 44px));
     padding: 10px 15px;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 15px;
+    border-radius: var(--player-card-radius, 15px);
     corner-shape: squircle;
     backdrop-filter: blur(34px) saturate(150%);
     color: rgba(255, 255, 255, 0.86);

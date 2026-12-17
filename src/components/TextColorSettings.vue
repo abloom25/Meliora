@@ -99,12 +99,12 @@
   }
   .tone-options {
     padding: 2px;
-    border-radius: 11px;
+    border-radius: calc(11px * var(--player-control-scale, 1));
     background: rgb(0 0 0 / 0.14);
     i {
       width: 8px;
       height: 8px;
-      border-radius: 50%;
+      border-radius: var(--player-button-radius, 50%);
     }
   }
   .text-row .tone-options button {

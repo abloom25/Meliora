@@ -332,7 +332,7 @@
     min-height: 44px;
     padding: 10px 12px;
     border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 12px;
+    border-radius: calc(12px * var(--player-control-scale, 1));
     corner-shape: squircle;
     background: rgba(255, 255, 255, 0.035);
     color: rgba(255, 255, 255, 0.82);
@@ -459,7 +459,7 @@
     gap: 4px;
     padding-right: 4px;
     border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 12px;
+    border-radius: var(--player-card-radius, 12px);
     corner-shape: squircle;
     background: rgba(255, 255, 255, 0.025);
     transition:
@@ -506,7 +506,7 @@
     flex-direction: column;
     justify-content: center;
     padding: 12px;
-    border-radius: 12px;
+    border-radius: var(--player-card-radius, 12px);
     background: rgba(0, 0, 0, 0.1);
     color: rgba(255, 255, 255, 0.68);
     font-size: 0.72rem;
@@ -524,7 +524,7 @@
     grid-template-columns: 44px 68px 44px;
     margin-left: auto;
     border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 14px;
+    border-radius: calc(14px * var(--player-control-scale, 1));
     corner-shape: squircle;
     background: rgba(255, 255, 255, 0.035);
   }
@@ -534,7 +534,7 @@
     justify-content: center;
     padding: 0;
     border: 0;
-    border-radius: 13px;
+    border-radius: calc(13px * var(--player-control-scale, 1));
     background: transparent;
   }
   .offset-controls button:not(:disabled):active {

@@ -39,6 +39,7 @@ interface LyricsWindowOptions {
   lyricScale?: Readonly<Ref<number>>
   /** null/未设置时跟随主歌词比例。 */
   lyricWindowScale?: Readonly<Ref<number | null>>
+  coverRadius?: Readonly<Ref<string | undefined>>
   textColors?: Readonly<Ref<TextColorVariables>>
   debugEnabled?: Readonly<Ref<boolean>>
 }
@@ -74,7 +75,7 @@ const popupStyles = `
   .shade { position: fixed; inset: 0; background: linear-gradient(180deg,rgba(10,10,12,.32),rgba(10,10,12,.82)); }
   main { position: relative; display: flex; width: 100%; height: 100vh; height: 100dvh; min-height: 0; flex-direction: column; gap: clamp(8px,3vh,24px); padding: max(env(safe-area-inset-top),clamp(10px,4vh,28px)) max(env(safe-area-inset-right),clamp(12px,6vw,48px)) max(env(safe-area-inset-bottom),clamp(10px,4vh,28px)) max(env(safe-area-inset-left),clamp(12px,6vw,48px)); }
   header { display: grid; flex: none; min-width: 0; grid-template-columns: var(--cover-size) minmax(0,1fr); align-items: center; gap: clamp(8px,2.8vw,14px); }
-  .cover { width: var(--cover-size); height: var(--cover-size); border-radius: 26%; object-fit: cover; background: rgba(255,255,255,.1); box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+  .cover { width: var(--cover-size); height: var(--cover-size); border-radius: var(--player-cover-radius, 26%); object-fit: cover; background: rgba(255,255,255,.1); box-shadow: 0 10px 30px rgba(0,0,0,.3); }
   .copy { min-width: 0; }
   h1,p { overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; }
   h1 { color: var(--song-title,white); font-size: clamp(13px,3.5vw,17px); letter-spacing: -.02em; }
@@ -199,6 +200,7 @@ export function useLyricsWindow({
   lyricAnimation,
   lyricScale,
   lyricWindowScale,
+  coverRadius,
   textColors,
   debugEnabled,
 }: LyricsWindowOptions) {
@@ -516,17 +518,20 @@ export function useLyricsWindow({
       target.document.close()
       target.document.documentElement.classList.toggle('apple-font', isApplePlatform())
       writeLyricScale(target)
-      writeTextColors(target)
+      writeAppearance(target)
     } catch {
       // 极少数情况下 document.write 会抛错(如窗口已被回收),交给上层处理
       throw new Error('Failed to write lyrics window document')
     }
   }
 
-  function writeTextColors(target: Window): void {
-    if (!textColors || target.closed) return
+  function writeAppearance(target: Window): void {
+    if (target.closed) return
     const style = target.document.documentElement.style
-    for (const [name, color] of Object.entries(textColors.value)) style.setProperty(name, color)
+    style.setProperty('--player-cover-radius', coverRadius?.value ?? '')
+    if (textColors) {
+      for (const [name, color] of Object.entries(textColors.value)) style.setProperty(name, color)
+    }
   }
 
   function writeLyricScale(target: Window): void {
@@ -1413,11 +1418,10 @@ export function useLyricsWindow({
     stopKaraoke()
     startKaraoke()
   })
-  if (textColors)
-    watch(textColors, () => {
-      const target = lyricsWindow ?? openingWindow
-      if (target) writeTextColors(target)
-    })
+  watch([() => textColors?.value, () => coverRadius?.value], () => {
+    const target = lyricsWindow ?? openingWindow
+    if (target) writeAppearance(target)
+  })
   watch(
     () => lyricWindowScale?.value ?? lyricScale?.value ?? 1,
     () => {

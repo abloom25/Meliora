@@ -42,7 +42,7 @@
     width: 42px;
     height: 24px;
     flex: 0 0 auto;
-    border-radius: 20px;
+    border-radius: calc(12px * var(--player-control-scale, 1));
     background: rgba(255, 255, 255, 0.16);
 
     &::after {
@@ -51,7 +51,7 @@
       left: 3px;
       width: 18px;
       height: 18px;
-      border-radius: 50%;
+      border-radius: var(--player-button-radius, 50%);
       background: #fff;
       content: '';
     }

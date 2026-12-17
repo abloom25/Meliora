@@ -55,6 +55,7 @@ function mountLyricsWindowHarness(
   const lyricAnimation = ref(true)
   const lyricScale = ref(1)
   const lyricWindowScale = ref<number | null>(null)
+  const coverRadius = ref<string>()
   const debugEnabled = ref(false)
 
   const track = reactive<Track>({
@@ -79,6 +80,7 @@ function mountLyricsWindowHarness(
           lyricAnimation,
           lyricScale,
           lyricWindowScale,
+          coverRadius,
           debugEnabled,
         })
         return {}
@@ -97,6 +99,7 @@ function mountLyricsWindowHarness(
     lyricAnimation,
     lyricScale,
     lyricWindowScale,
+    coverRadius,
     debugEnabled,
   }
 }
@@ -156,6 +159,24 @@ async function mountScrollingHarness(
 }
 
 describe('useLyricsWindow', () => {
+  it('syncs the cover corners on open, live changes and reset', async () => {
+    const { api, popup, wrapper, coverRadius } = mountLyricsWindowHarness()
+    try {
+      coverRadius.value = '0%'
+      await api.toggleLyricsWindow()
+      const style = popup.document.documentElement.style
+      expect(style.getPropertyValue('--player-cover-radius')).toBe('0%')
+      coverRadius.value = '30%'
+      await nextTick()
+      expect(style.getPropertyValue('--player-cover-radius')).toBe('30%')
+      coverRadius.value = undefined
+      await nextTick()
+      expect(style.getPropertyValue('--player-cover-radius')).toBe('')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('shares phrase emphasis, reuses paused bindings on resize and removes settled dim copies', async () => {
     vi.useFakeTimers()
     const { api, popup, wrapper, currentTime, lyricAnimation } = mountLyricsWindowHarness()

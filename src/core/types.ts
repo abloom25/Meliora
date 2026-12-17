@@ -6,6 +6,7 @@
 import type { LioraStyle } from './analysis/liora'
 import type { ThemeStyle } from './theme/palette'
 import type { ButtonColors } from './theme/buttons'
+import type { CornerRadii } from './theme/corners'
 import type { TextColors } from './theme/text'
 
 export type PlayMode = 'sequence' | 'loop' | 'single' | 'shuffle'
@@ -107,6 +108,7 @@ export interface PlayerSettings {
   themeStyle: ThemeStyle
   buttonColorEnabled: boolean
   buttonColors: ButtonColors
+  cornerRadii: CornerRadii
   metadataColors: TextColors
   lyricColors: TextColors
   /** 关闭进度条配色时保留上次选中的方案。 */

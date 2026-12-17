@@ -386,7 +386,7 @@
     color: var(--text);
     background: rgba(255, 255, 255, 0.08);
     border: 1px solid var(--text-subtle);
-    border-radius: 8px;
+    border-radius: calc(8px * var(--player-control-scale, 1));
     font: inherit;
   }
   .lyric-share-tools {
@@ -445,7 +445,7 @@
     min-height: 44px;
     padding: 0;
     border: 0;
-    border-radius: 14px;
+    border-radius: calc(14px * var(--player-control-scale, 1));
     corner-shape: squircle;
     background: transparent;
     color: var(--text-muted);
@@ -538,7 +538,7 @@
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
     scrollbar-gutter: stable both-edges;
-    border-radius: 20px;
+    border-radius: var(--player-card-radius, 20px);
     corner-shape: squircle;
   }
   .preview-scroll:focus-visible {
@@ -556,7 +556,7 @@
     display: block;
     width: min(100%, 560px);
     height: auto;
-    border-radius: 20px;
+    border-radius: var(--player-card-radius, 20px);
     corner-shape: squircle;
     transition: opacity 240ms cubic-bezier(0.16, 1, 0.3, 1);
   }
@@ -574,13 +574,13 @@
     padding: 10%;
     width: min(100%, 560px);
     aspect-ratio: 4 / 3;
-    border-radius: 20px;
+    border-radius: var(--player-card-radius, 20px);
     corner-shape: squircle;
     background: rgba(255, 255, 255, 0.04);
   }
   .preview-skeleton span {
     height: 10px;
-    border-radius: 4px;
+    border-radius: var(--player-card-radius, 4px);
     background: rgba(255, 255, 255, 0.12);
     animation: share-breathe 1s ease-in-out infinite alternate;
   }

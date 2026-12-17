@@ -616,6 +616,23 @@ describe('player settings migration', () => {
     },
   )
 
+  it('saves independent corner overrides and resets only the corner group', async () => {
+    vi.useFakeTimers()
+    const store = usePlayerStore()
+    const saved = { cover: 0, button: 14, progress: 25, panel: 22, card: 8 }
+    store.settings.cornerRadii = saved
+    store.settings.flowSpeed = 1.25
+    store.resetSettings(['volume'])
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(210)
+    activateTestPinia()
+    const restored = usePlayerStore()
+    expect(restored.settings.cornerRadii).toEqual(saved)
+    restored.resetSettings(['cornerRadii'])
+    expect(restored.settings.cornerRadii).toEqual(migrateSettings({}).cornerRadii)
+    expect(restored.settings.flowSpeed).toBe(1.25)
+  })
+
   it('restores the preferred palette and falls back to balanced for unknown or legacy values', async () => {
     vi.useFakeTimers()
     expect(migrateSettings({}).themeStyle).toBe('balanced')

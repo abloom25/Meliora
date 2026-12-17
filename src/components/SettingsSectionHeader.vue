@@ -92,7 +92,7 @@
     // 内边距会把文字往里推 8px,负 margin 抵消掉,让它的右边缘与下方开关、数值同一列
     margin-right: -8px;
     border: 0;
-    border-radius: 10px;
+    border-radius: calc(10px * var(--player-control-scale, 1));
     corner-shape: squircle;
     background: transparent;
     color: rgba(255, 255, 255, 0.4);

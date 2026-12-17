@@ -57,7 +57,7 @@
     inline-size: var(--song-info-placeholder-width, 6em);
     max-inline-size: 100%;
     block-size: var(--song-info-placeholder-height, 0.8em);
-    border-radius: 5px;
+    border-radius: var(--player-card-radius, 5px);
     background: rgba(255, 255, 255, 0.13);
     vertical-align: middle;
     animation: song-info-pulse 1.4s ease-in-out infinite;

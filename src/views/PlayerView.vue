@@ -28,6 +28,7 @@
   import { usePlayerLibrary } from '../composables/usePlayerLibrary'
   import { usePlayerArtwork } from '../composables/usePlayerArtwork'
   import { resolveButtonColors } from '../core/theme/buttons'
+  import { providePlayerCorners } from '../composables/usePlayerCorners'
   import { progressColors } from '../core/theme/palette'
   import { resolveTextColors } from '../core/theme/text'
   import { usePlayerPanels } from '../composables/usePlayerPanels'
@@ -305,6 +306,7 @@
     handleMainCoverError,
   } = usePlayerArtwork(currentTrack, settings)
   const textColors = computed(() => resolveTextColors(themeVariants.value, settings.value))
+  const corners = providePlayerCorners(() => settings.value.cornerRadii)
 
   const {
     isOpen: lyricsWindowOpen,
@@ -322,6 +324,7 @@
     lyricAnimation: computed(() => settings.value.lyricAnimation),
     lyricScale: computed(() => settings.value.lyricScale),
     lyricWindowScale: computed(() => settings.value.lyricWindowScale),
+    coverRadius: computed(() => corners.value['--player-cover-radius']),
     textColors,
   })
   const { canInstall, isInstalled, install, iosInstallAvailable } = usePwaInstall()
@@ -512,6 +515,7 @@
   )
   const beatStyle = computed(() => ({
     ...textColors.value,
+    ...corners.value,
     '--player-viewport-width': viewportWidth.value ? `${viewportWidth.value}px` : '100vw',
     '--player-viewport-height': viewportHeight.value ? `${viewportHeight.value}px` : '100dvh',
     '--player-viewport-left': `${viewportLeft.value}px`,
@@ -1239,7 +1243,7 @@
     margin: 6px auto;
     padding: 5px 9px;
     border: 0;
-    border-radius: 8px;
+    border-radius: calc(8px * var(--player-control-scale, 1));
     background: rgba(255, 255, 255, 0.09);
     color: var(--text);
     font: inherit;

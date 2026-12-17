@@ -631,7 +631,7 @@
     min-block-size: 32px;
     padding: 6px 9px;
     border: 1px solid transparent;
-    border-radius: 9px;
+    border-radius: calc(9px * var(--player-control-scale, 1));
     background: transparent;
     color: var(--text-muted);
     font: inherit;
@@ -675,7 +675,7 @@
     margin-top: 12px;
     padding: 12px;
     border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 12px;
+    border-radius: var(--player-card-radius, 12px);
     background: rgba(255, 255, 255, 0.025);
   }
   .beat-model-card .beat-analysis-heading strong {
@@ -782,7 +782,7 @@
     position: absolute;
     inset: 4px 0;
     overflow: hidden;
-    border-radius: 4px;
+    border-radius: calc(4px * var(--player-progress-roundness, 0.5));
     background: rgba(255, 255, 255, 0.1);
   }
   .beat-analysis-timeline-rail > span {
@@ -810,7 +810,7 @@
     position: absolute;
     inset-block: 1px;
     inline-size: 2px;
-    border-radius: 1px;
+    border-radius: calc(2px * var(--player-progress-roundness, 0.5));
     background: rgba(255, 255, 255, 0.95);
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.24);
     transform: translateX(-50%);
@@ -834,7 +834,7 @@
     display: inline-block;
     inline-size: 10px;
     block-size: 3px;
-    border-radius: 1px;
+    border-radius: calc(2px * var(--player-progress-roundness, 0.5));
   }
   .legend-completed {
     background: rgba(255, 255, 255, 0.72);
@@ -860,7 +860,7 @@
   .beat-analysis-progress {
     overflow: hidden;
     block-size: 100%;
-    border-radius: 4px;
+    border-radius: calc(8px * var(--player-progress-roundness, 0.5));
     background: rgba(255, 255, 255, 0.08);
   }
   .beat-analysis-progress span {

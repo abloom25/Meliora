@@ -880,7 +880,7 @@
     min-height: 44px;
     padding: 8px 6px;
     border: 0;
-    border-radius: 6px;
+    border-radius: calc(6px * var(--player-control-scale, 1));
     background: transparent;
     color: var(--text-muted);
     font: inherit;
@@ -901,7 +901,7 @@
     flex: 0 0 auto;
     place-items: center;
     border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 14px;
+    border-radius: calc(14px * var(--player-control-scale, 1));
     corner-shape: squircle;
     background: rgba(255, 255, 255, 0.055);
     backdrop-filter: blur(18px) saturate(145%);
@@ -942,7 +942,7 @@
     flex: 1;
     padding: 0 11px;
     border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 15px;
+    border-radius: calc(15px * var(--player-control-scale, 1));
     corner-shape: squircle;
     background: rgba(255, 255, 255, 0.05);
     backdrop-filter: blur(18px) saturate(145%);
@@ -1038,7 +1038,7 @@
     }
 
     &::-webkit-scrollbar-thumb {
-      border-radius: 99px;
+      border-radius: calc(5px * var(--player-progress-roundness, 0.5));
       background: transparent;
     }
 
@@ -1106,7 +1106,7 @@
     min-height: 44px;
     padding: 10px 8px;
     border: 0;
-    border-radius: 9px;
+    border-radius: calc(9px * var(--player-control-scale, 1));
     background: transparent;
     color: var(--text-subtle);
     font: inherit;
@@ -1141,7 +1141,7 @@
     --playlist-art-size: 52px;
     flex: 1;
     padding: 6px 10px;
-    border-radius: 12px;
+    border-radius: var(--player-card-radius, 12px);
     background: transparent;
   }
   .playlist-heading {
@@ -1164,7 +1164,7 @@
   }
   .track-item,
   .playlist-row {
-    border-radius: 14px;
+    border-radius: var(--player-card-radius, 14px);
     corner-shape: squircle;
     background: transparent;
     transition: background 130ms ease;
@@ -1214,7 +1214,7 @@
     min-height: 44px;
     padding: 11px 13px;
     border: 0;
-    border-radius: 13px;
+    border-radius: calc(13px * var(--player-control-scale, 1));
     corner-shape: squircle;
     background: transparent;
     color: var(--text-muted);
@@ -1295,8 +1295,8 @@
     height: 46px;
     place-items: center;
     overflow: hidden;
-    border-radius: 11px;
-    corner-shape: squircle;
+    border-radius: var(--player-cover-radius, 11px);
+    corner-shape: var(--player-cover-shape, squircle);
     background: #2c2c2e;
     color: rgba(255, 255, 255, 0.26);
     font-size: 0.8rem;
@@ -1404,7 +1404,7 @@
       height: 8%;
       min-height: 3px;
       max-height: 13px;
-      border-radius: 999px;
+      border-radius: calc(2px * var(--player-progress-roundness, 0.5));
       background: currentColor;
       opacity: 0.92;
 
@@ -1486,7 +1486,7 @@
 
     .search-box {
       height: 40px;
-      border-radius: 16px;
+      border-radius: calc(16px * var(--player-control-scale, 1));
 
       input {
         height: 38px;
@@ -1497,7 +1497,7 @@
     .reload-button {
       width: 40px;
       height: 40px;
-      border-radius: 16px;
+      border-radius: calc(16px * var(--player-control-scale, 1));
     }
 
     .track-list {
@@ -1515,13 +1515,13 @@
 
     .track-item,
     .playlist-row {
-      border-radius: 15px;
+      border-radius: var(--player-card-radius, 15px);
     }
 
     .thumb {
       width: 46px;
       height: 46px;
-      border-radius: 12px;
+      border-radius: var(--player-cover-radius, 12px);
     }
 
     .track-copy {
@@ -1545,7 +1545,7 @@
 
     .search-box {
       height: 36px;
-      border-radius: 14px;
+      border-radius: calc(14px * var(--player-control-scale, 1));
 
       input {
         height: 34px;
@@ -1556,7 +1556,7 @@
     .reload-button {
       width: 36px;
       height: 36px;
-      border-radius: 14px;
+      border-radius: calc(14px * var(--player-control-scale, 1));
     }
 
     .track-list {
@@ -1572,7 +1572,7 @@
     .thumb {
       width: 42px;
       height: 42px;
-      border-radius: 11px;
+      border-radius: var(--player-cover-radius, 11px);
     }
 
     .track-copy {
